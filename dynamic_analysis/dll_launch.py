@@ -13,11 +13,23 @@ interpreter can only reach through `Sysnative`.
 **The export.** `rundll32` loads the DLL -- which runs `DllMain`, where a
 sideloaded payload does its work -- and then calls one export. A name a
 loader is written to be called by is taken first (`STEALERDLL.dll` exports
-`Main`); otherwise the lowest ordinal, which is what CAPE does by default. The
-corpus's proxy DLLs (`MpClient`, `OLEACC`, readline) export dozens of real
-API names, and calling one with `rundll32`'s arguments may crash: that is the
-host faulting in mapped code, which no category reads. A DLL with no exports
-gets `#1`, which `rundll32` cannot resolve -- `DllMain` still runs.
+`Main`; an Excel add-in, `xlAutoOpen`).
+
+**Otherwise no export is called: `DllMain` only.** The host is given an
+ordinal the DLL does not export, so `rundll32` loads it, cannot resolve the
+entry, and stays on its missing-entry dialog for the whole window while
+whatever `DllMain` started runs. This used to be the lowest ordinal, which is
+what CAPE does by default. On the two held-out corpora (28 Nov) the guess
+crashed the host in 11 of the 19 DLLs that scored below Corroborated. A
+proxy's lowest export is a real API (`GetFileVersionInfoA`, `AlphaBlend`), and
+called with `rundll32`'s arguments it faulted 0.4 to 2.2 s after start,
+taking every thread `DllMain` had started with it. The DarkGate `.xll`
+faulted in `hash`, its ordinal 1, and never reached `xlAutoOpen`. Where the
+guess returned instead, `rundll32` exited at once, with the same effect. A DLL
+with no exports always got `#1` this way, and Gh0stRAT's ran its full window
+on it, Strongly Corroborated. What this costs is the DLL whose lowest export
+*was* its entry, under an unguessable name; HANDOFF, *28 Nov*, has what the
+re-run measured.
 
 **The host is the bench's, not the sample's.** A `rundll32.exe` the analyzer
 started is not a process a loader chose to hollow, and it is not the sample's
@@ -48,8 +60,10 @@ MACHINE_AMD64 = 0x8664
 #: case-sensitive matches: an export is a symbol, not a word.
 ENTRY_EXPORTS = (
     "Main", "main", "Start", "start", "Run", "run", "Entry", "entry",
-    "DllInstall", "DllRegisterServer", "Control_RunDLL",
+    "xlAutoOpen", "DllInstall", "DllRegisterServer", "Control_RunDLL",
 )
+
+DLLMAIN_ONLY = "no entry-point export; DllMain only"
 
 
 def read_pe_header(path: str | Path) -> dict[str, int] | None:
@@ -131,8 +145,11 @@ def choose_export(exports: list[tuple[int, str]] | None) -> tuple[str, str]:
     for candidate in ENTRY_EXPORTS:
         if candidate in names:
             return candidate, "entry-point export"
-    ordinal, name = min(exports)
-    return f"#{ordinal}", f"lowest ordinal ({name or 'unnamed'})"
+    # The lowest ordinal it does not export: what rundll32 cannot resolve, so
+    # it never calls into the DLL, and an ordinary-looking command line.
+    taken = {ordinal for ordinal, _ in exports}
+    free = next(n for n in range(1, len(taken) + 2) if n not in taken)
+    return f"#{free}", DLLMAIN_ONLY
 
 
 def plan_dll_launch(path: str | Path, system_root: str | None = None,

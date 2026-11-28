@@ -12,6 +12,7 @@ from pathlib import Path
 
 from dynamic_analysis.crash_evidence import summarize_crashes
 from dynamic_analysis.dll_launch import (
+    DLLMAIN_ONLY,
     MACHINE_AMD64,
     MACHINE_I386,
     choose_export,
@@ -88,14 +89,30 @@ class ExportTests(unittest.TestCase):
         # STEALERDLL.dll, two of the corpus's ten.
         self.assertEqual(choose_export([(1, "Save"), (2, "Main")])[0], "Main")
 
-    def test_otherwise_the_lowest_ordinal(self) -> None:
-        # The MpClient proxies: a dozen real API names, no entry point.
-        export, reason = choose_export([(3, "MpConfigOpen"), (1, "MpAllocMemory")])
-        self.assertEqual(export, "#1")
-        self.assertIn("MpAllocMemory", reason)
+    def test_an_excel_add_in_is_opened_the_way_excel_opens_it(self) -> None:
+        # DarkGate's Scan-K_*.xll, 3 of heldout-mal: `hash` is ordinal 1, and
+        # calling it faulted the host at hash+0 in 0.5-2.2 s, every time.
+        self.assertEqual(choose_export([(1, "hash"), (2, "xlAutoOpen")]),
+                         ("xlAutoOpen", "entry-point export"))
 
-    def test_the_ordinal_is_the_real_one_not_an_index(self) -> None:
-        self.assertEqual(choose_export([(7, "x"), (9, "y")])[0], "#7")
+    def test_otherwise_no_export_is_called(self) -> None:
+        # BumbleBee's version.dll proxy: ordinal 1 is GetFileVersionInfoA, and
+        # rundll32 calling it crashed in 0.6 s, before anything ran. The host
+        # gets an ordinal the DLL does not have, and DllMain is all that runs.
+        proxy = [(1, "GetFileVersionInfoA"), (2, "GetFileVersionInfoByHandle"),
+                 (3, "GetFileVersionInfoExW")]
+        self.assertEqual(choose_export(proxy), ("#4", DLLMAIN_ONLY))
+
+    def test_the_ordinal_given_is_one_the_dll_does_not_export(self) -> None:
+        # Ordinals are the real ones, not indexes, and they can start anywhere.
+        self.assertEqual(choose_export([(7, "x"), (9, "y")])[0], "#1")
+        self.assertEqual(choose_export([(1, "a"), (2, "b"), (4, "c")])[0], "#3")
+
+    def test_whatever_the_table_the_ordinal_is_never_exported(self) -> None:
+        for table in ([(1, "")], [(n, "") for n in range(1, 50)],
+                      [(n, "") for n in range(2, 9)], [(65535, "z")]):
+            export = choose_export(table)[0]
+            self.assertNotIn(int(export[1:]), {o for o, _ in table}, table)
 
     def test_no_exports_still_loads_the_dll(self) -> None:
         self.assertEqual(choose_export([]), ("#1", "no exports; DllMain runs on load"))
