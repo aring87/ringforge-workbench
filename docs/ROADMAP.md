@@ -236,6 +236,15 @@ shipping v1 with the rate written down as a known limit, was declined.
       Corroborated or stronger, against 167 of 181 EXEs. `heldout2-mal`
       adds three DLL misses: ACRStealer `801eea56aa67`, PlugX
       `44cfba85aa27` and SystemBC `534912622718`.
+      **28 Nov evening: a shared cause, and a launch fix being measured.**
+      * **The cause:** 11 of the 19 misses crashed `rundll32` within about
+        2 s, in the lowest-ordinal export it was told to call (a proxied
+        API, or DarkGate's `hash`).
+      * **The fix, `4297322`:** with no entry-point export, the DLL is
+        launched DllMain only, and `xlAutoOpen` counts as an entry export.
+      * **The measurement:** the guest is on it. `dll-rerun-4297322`
+        re-runs the 28 malware and 46 benign DLLs whose launch changes.
+      * HANDOFF, *Pick up here — 28 Nov evening, the DLL-loader item*.
 
 ### Step 4 — the second module polish pass (1–2 weeks)
 
