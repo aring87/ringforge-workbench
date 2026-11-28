@@ -5,6 +5,9 @@
 [![Python](https://img.shields.io/badge/python-3.12-yellow)](https://www.python.org/)
 [![Analysis](https://img.shields.io/badge/analysis-static%20%7C%20dynamic%20%7C%20api%20%7C%20spec%20%7C%20browser%20extension-orange)](https://github.com/aring87/ringforge-workbench)
 [![Status](https://img.shields.io/badge/status-active%20development-brightgreen)](https://github.com/aring87/ringforge-workbench)
+[![Malware samples](https://img.shields.io/badge/malware%20samples-555%20distinct-red)](#by-the-numbers)
+[![Active since](https://img.shields.io/badge/active%20since-March%202026-blueviolet)](#by-the-numbers)
+[![Commits](https://img.shields.io/github/commit-activity/t/aring87/ringforge-workbench)](https://github.com/aring87/ringforge-workbench/commits/main)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
 **Static insight. Dynamic visibility. API evidence. Structured review.**
@@ -14,6 +17,34 @@ RingForge Workbench is a Python/Tkinter software triage workbench for structured
 It is designed for malware analysts, SOC analysts, detection engineers, and security practitioners who want a practical Windows-focused workflow for reviewing software behavior, organizing case artifacts, and producing consistent analyst-readable reports.
 
 **See [Analysis Findings](#analysis-findings)** for what it has produced against seven live samples — a RAT whose C2 protocol was driven end to end, a four-stage FormBook chain, a clipboard hijacker that takes its C2 from a smart contract — with a consolidated [indicator table](#indicators) and, at the end, the five findings that were about the instrument rather than the sample.
+
+---
+
+## By the Numbers
+
+RingForge has been run against live malware since July 2026. Samples are counted by SHA-256, so none is counted twice:
+
+| Corpus | Malware | What was done with it |
+|---|---:|---|
+| MalwareBazaar, stratified by family | 127 | static analysis, every category measured |
+| abuse.ch daily archives, drawn across six years | 100 | static analysis, every category measured |
+| `mal-112b`, 12 families | 112 | detonated in the isolated analysis VM |
+| `heldout-mal`, 17 families, none of them in `mal-112b` | 102 | detonated with the rules frozen, scored as a held-out test |
+| `heldout2-mal`, 18 families, none in either corpus before it | 108 | detonating now, rules frozen again |
+| Worked by hand ([Analysis Findings](#analysis-findings)) | 6 | taken apart stage by stage; a seventh, Raton, is one of the 127 |
+| **Distinct malware samples** | **555** | |
+
+- **47 malware families**, by MalwareBazaar's labels, across the three detonated corpora, with samples first seen between February 2021 and November 2026.
+- **214 samples detonated so far, and 108 more in the sweep running now.** A run on `mal-112b` took a median 44 minutes (23 to 74), and that corpus alone was 3 days 14 hours of continuous sweeping.
+- **Every detection rate has a benign counterpart.** The same scorer runs on System32, Program Files and vendor installers, so a rate is never quoted without its false-positive rate (see [Measured against 819 samples](#measured-against-819-samples)).
+
+| When | Milestone |
+|---|---|
+| Mar 2026 | First commit: the static triage pipeline |
+| Jul 2026 | Dynamic analysis in an isolated VM; work starts on the FormBook loader chain |
+| Aug 2026 | FormBook's fourth stage recovered, a credential stealer; the first two static corpora, 227 samples |
+| Sep 2026 | Raton's C2 protocol driven end to end; `mal-112b` detonated, 112 samples in three and a half days |
+| Nov 2026 | First held-out corpus scored with the rules frozen; the second one sweeping now |
 
 ---
 
