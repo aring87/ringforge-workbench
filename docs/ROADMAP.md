@@ -16,7 +16,7 @@ useful than the fact that it did.
 
 ## The roadmap from 10 Nov — and where it ends
 
-**Where things stand (22 Nov).** Every detector is built, and every module
+**Where things stand (28 Nov).** Every detector is built, and every module
 had a polish pass on 3 Sep.
 * **In-sample**, on the corpora the rules were tuned on: 91.8% of executed
   malware, and 6.7% of executed benign, at Corroborated or stronger.
@@ -30,10 +30,15 @@ had a polish pass on 3 Sep.
 * **Step 3b changed that rule** (22 Nov, tag `heldout2-rules-92350f1`):
   in-sample for the change, held-out benign 46.8% -> 25.5%, with no malware
   lost.
-* **It is being measured now**, on a second held-out corpus.
+* **Measured on a second held-out corpus, rules frozen again** (step 3b,
+  scored 28 Nov):
+  * malware **88.9%** of 108;
+  * benign **24.2%** of 99.
 
-What remains is that measurement, the polish pass and the docs, not new
-detectors.
+  The malware rise is the corpus, not the rules: it has 6 DLLs where the
+  first had 23, and EXEs scored 93.7% and 91.2% on the two.
+
+What remains is the polish pass and the docs, not new detectors.
 
 ### The end, defined
 
@@ -210,7 +215,7 @@ shipping v1 with the rate written down as a known limit, was declined.
         approved list.
       * **Malware:** collected on different dates, from families that
         neither `mal-112b` nor `heldout-mal` has where possible.
-- [ ] **Sweep it on `corpus-agent-detonate-92350f1-noselfupdate`**, score it,
+- [x] **Sweep it on `corpus-agent-detonate-92350f1-noselfupdate`**, score it,
       and report the result whatever it shows. **The 21 Nov number stays the
       record for the old rules.**
       * **Benign: done and scored 26 Nov. 24.2% Corroborated or stronger
@@ -218,12 +223,19 @@ shipping v1 with the rate written down as a known limit, was declined.
         held-out under the old rules and the 25.5% the change predicted.
         (A host cleanup bug aborted it at 85 of 99 on 25 Nov; fixed in
         `92f444f`, and the 3 lost samples reran.)
-      * **Malware: `heldout2-mal` sweeping from 19:30 on 26 Nov,** done
-        about 28 Nov.
+      * **Malware: done and scored 28 Nov. 88.9% Corroborated or stronger
+        (96 of 108 executed),** 61.1% Strongly, against 79.4% on the first
+        held-out. EXEs held: 93.7% then, 91.2% now. The first corpus had 23
+        DLLs and this one 6. HANDOFF, *Pick up here — 28 Nov, Step 3b
+        closed: malware 88.9%, benign 24.2% Corroborated or stronger*.
 - [ ] **Only if cheap and separable: the DLL-loader misses.** BumbleBee,
       HijackLoader, DarkGate, Latrodectus, PrivateLoader and ValleyRAT sit
       below Corroborated on `heldout-mal`. Check whether they share a cause.
       If a fix is not small and independent, it goes under *Later*.
+      **28 Nov:** across both held-out corpora, DLLs are 10 of 29 at
+      Corroborated or stronger, against 167 of 181 EXEs. `heldout2-mal`
+      adds three DLL misses: ACRStealer `801eea56aa67`, PlugX
+      `44cfba85aa27` and SystemBC `534912622718`.
 
 ### Step 4 — the second module polish pass (1–2 weeks)
 

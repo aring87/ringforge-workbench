@@ -30,12 +30,12 @@ RingForge has been run against live malware since July 2026. Samples are counted
 | abuse.ch daily archives, drawn across six years | 100 | static analysis, every category measured |
 | `mal-112b`, 12 families | 112 | detonated in the isolated analysis VM |
 | `heldout-mal`, 17 families, none of them in `mal-112b` | 102 | detonated with the rules frozen, scored as a held-out test |
-| `heldout2-mal`, 18 families, none in either corpus before it | 108 | detonating now, rules frozen again |
+| `heldout2-mal`, 18 families, none in either corpus before it | 108 | detonated with the rules frozen again, scored as a second held-out test |
 | Worked by hand ([Analysis Findings](#analysis-findings)) | 6 | taken apart stage by stage; a seventh, Raton, is one of the 127 |
 | **Distinct malware samples** | **555** | |
 
 - **47 malware families**, by MalwareBazaar's labels, across the three detonated corpora, with samples first seen between February 2021 and November 2026.
-- **214 samples detonated so far, and 108 more in the sweep running now.** A run on `mal-112b` took a median 44 minutes (23 to 74), and that corpus alone was 3 days 14 hours of continuous sweeping.
+- **322 samples detonated.** A run on `mal-112b` took a median 44 minutes (23 to 74), and that corpus alone was 3 days 14 hours of continuous sweeping.
 - **Every detection rate has a benign counterpart.** The same scorer runs on System32, Program Files and vendor installers, so a rate is never quoted without its false-positive rate (see [Measured against 819 samples](#measured-against-819-samples)).
 
 | When | Milestone |
@@ -44,7 +44,7 @@ RingForge has been run against live malware since July 2026. Samples are counted
 | Jul 2026 | Dynamic analysis in an isolated VM; work starts on the FormBook loader chain |
 | Aug 2026 | FormBook's fourth stage recovered, a credential stealer; the first two static corpora, 227 samples |
 | Sep 2026 | Raton's C2 protocol driven end to end; `mal-112b` detonated, 112 samples in three and a half days |
-| Nov 2026 | First held-out corpus scored with the rules frozen; the second one sweeping now |
+| Nov 2026 | Two held-out corpora scored with the rules frozen, the second after the installer rule change |
 
 ---
 
