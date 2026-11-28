@@ -3900,9 +3900,18 @@ scoring):
   * the Spec window's three result boxes are tabs of one Findings card.
 
   Tests are in `gui/tests/test_layout.py`.
-* **CI** shows only the 4 failures that predate this work: `unicorn` is
-  missing, `Get-FileHash` is not found, and the two MAX_PATH controls do
-  not fail on a runner with long paths enabled.
+* **CI is green again** (`86ce98f`, run 46102764362). Its 4 failures,
+  red since at least 22 Nov, were the runner, not the code:
+  * `unicorn` is not installed there, so the name-read check now skips
+    `scripts.emulate_native_stub` without it;
+  * `Get-FileHash` was not found because Windows PowerShell 5.1 inherited
+    pwsh 7's module path, so the guest-agent tests now start 5.1 without
+    `PSModulePath`;
+  * the runner sets `LongPathsEnabled=1`, so the two MAX_PATH controls now
+    skip there.
+
+  The real assertions run everywhere, and the bench still runs the
+  controls.
 
 **Next.**
 1. **The optional DLL-loader item** (ROADMAP Step 3b, last item). Check
