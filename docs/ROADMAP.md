@@ -264,22 +264,25 @@ use each module end to end, by hand, on real cases from the corpora. The
 first pass was done by reading code; this one is done by using the tool.
 One module at a time, each closed in HANDOFF before the next starts:
 
-- [ ] Static Analysis. **1 Dec: the window is done; one verdict decision
-      waits.**
+- [x] Static Analysis. **1 Dec: closed.**
       * **Used, not read:** the real controller driven headless over six
         real samples, before (`7c076fe`) and after, beside the engine's
         own `runlog.json`. Screenshots of the real window, and the Results
-        reader over all 926 real static case folders.
-      * **Fixed:** skipped steps read "done"; three steps had no row; the
-        window refused to start without `tools\capa-rules`, which the zip
-        does not ship; "VirusTotal: disabled" while the environment's key
-        looked hashes up; the saved run summary copied the screen. The
-        logic is in `static_triage_engine/run_progress.py` now.
-      * **Waiting on a decision:** capa skipped for size, and a failed IOC
-        extraction, still count as collected in the verdict. 56 of 926 real
-        cases, 34 of them reading "No Indicators Found" with coverage
-        complete. Proposed, not made.
-      * HANDOFF, *Pick up here — 1 Dec, Step 4 started: Static Analysis*.
+        reader over all 926 static case folders from the sweeps.
+      * **Fixed in the window:** skipped steps read "done"; three steps had
+        no row; the window refused to start without `tools\capa-rules`,
+        which the zip does not ship; "VirusTotal: disabled" while the
+        environment's key looked hashes up; the saved run summary copied
+        the screen. The logic is in `static_triage_engine/run_progress.py`
+        now.
+      * **Fixed in the verdict, agreed by the user:** a capa skipped for
+        size, and an IOC extraction with nothing to read, count as not
+        collected.
+        * Re-scored over all 926 folders: no band, severity or category
+          count moved, so the held-out numbers stand.
+        * 53 benign installers over 100 MB now say coverage incomplete,
+          34 of them instead of "No Indicators Found".
+      * HANDOFF, *Pick up here — 1 Dec, Static Analysis closed*.
 - [ ] Dynamic Analysis, including the `_find_latest_dynamic_summary` /
       `_find_latest_dynamic_findings` pairing in `gui/dynamic_window.py`.
       Each picks the newest file on its own, so a summary can be paired

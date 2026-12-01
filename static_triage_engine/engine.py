@@ -176,6 +176,20 @@ def _load_json(path: Path) -> dict[str, Any]:
         return {}
 
 
+def _load_collector_json(path: Path) -> dict[str, Any] | None:
+    """A collector's output for the verdict: `None` when the file is absent.
+
+    `_load_json` answers `{}` for a missing file, and `{}` is what a collector
+    that ran and found nothing writes. The verdict has to tell those apart:
+    `step_iocs` deliberately writes no `iocs.json` when it has no strings to
+    read, so that `embedded_network_indicators` reports `unknown` -- and
+    `_load_json` turned that absence back into a clean, collected result.
+    """
+    if not path.exists():
+        return None
+    return _load_json(path)
+
+
 def _write_json(path: Path, obj: Any) -> None:
     try:
         path.write_text(json.dumps(obj, indent=2), encoding="utf-8", errors="replace")
@@ -1173,7 +1187,7 @@ def run_case(
             trust_override = _trust_override_from_case(sub_dir)
             sub_summary["flags"]["trust_override"] = trust_override
 
-            iocs_sf = _load_json(sub_dir / "iocs.json")
+            iocs_sf = _load_collector_json(sub_dir / "iocs.json")
             pe_sf = _load_json(sub_dir / "pe_metadata.json")
             lief_sf = _load_json(sub_dir / "lief_metadata.json")
             api_sf = _load_json(sub_dir / "api_analysis.json")
@@ -1253,7 +1267,10 @@ def run_case(
     summary["decoded_strings"] = merged_decoded_strings
     summary["ioc_summary"] = ioc_summary
 
-    iocs = _load_json(case_dir / "iocs.json")
+    # **`None` when IOC extraction wrote nothing.** It writes no file when it
+    # had no strings to read (strings disabled, or an empty dump), and a `{}`
+    # here counted that as a clean scan: 3 of 926 real cases.
+    iocs = _load_collector_json(case_dir / "iocs.json")
     pe_meta = _load_json(case_dir / "pe_metadata.json")
     lief_meta = _load_json(case_dir / "lief_metadata.json")
     api_analysis = _load_json(case_dir / "api_analysis.json")

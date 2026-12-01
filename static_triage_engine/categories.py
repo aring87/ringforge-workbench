@@ -540,6 +540,10 @@ def static_categories(
     # category reported `collected=True, present=False` for every one: a clean
     # answer from a tool that never ran, which is the exact failure this
     # contract exists to prevent. `capa_ok=False` makes it say `unknown`.
+    #
+    # `False` also covers a capa skipped for size: it did not look either, and
+    # nothing else can make this category present -- the import table only
+    # decides `collected`.
     capa_failed = capa_ok is False
     capability_ran = (api_ok or techniques is not None) and not capa_failed
 

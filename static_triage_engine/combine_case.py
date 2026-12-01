@@ -171,6 +171,13 @@ def capa_succeeded(home: Path) -> bool | None:
     Read from `runlog.json`, which is the only place that distinguishes "capa
     matched nothing" from "capa was not installed". Both leave the same empty
     `capa.json`-shaped hole everywhere else.
+
+    **A skip is `False`, not `None`.** capa skips any file over its size limit
+    (100 MB), and until 1 Dec a skip answered `None` -- which the category
+    reads as "no run log, assume it ran". So every large installer reported
+    `dangerous_capability` as collected and clean, and 34 of 926 real cases
+    read "No Indicators Found" with coverage complete although capa never
+    opened the file. A skipped capa did not look; that is `unknown`.
     """
     for candidate in (home / "runlog.json",
                       home / "static_analysis" / "runlog.json"):
@@ -184,7 +191,7 @@ def capa_succeeded(home: Path) -> bool | None:
         if not isinstance(entry, dict):
             return None
         if entry.get("skipped"):
-            return None
+            return False
         return int(entry.get("returncode", 0) or 0) == 0
     return None
 
