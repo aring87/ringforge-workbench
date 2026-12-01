@@ -228,7 +228,7 @@ shipping v1 with the rate written down as a known limit, was declined.
         held-out. EXEs held: 93.7% then, 91.2% now. The first corpus had 23
         DLLs and this one 6. HANDOFF, *Pick up here — 28 Nov, Step 3b
         closed: malware 88.9%, benign 24.2% Corroborated or stronger*.
-- [ ] **Only if cheap and separable: the DLL-loader misses.** BumbleBee,
+- [x] **Only if cheap and separable: the DLL-loader misses.** BumbleBee,
       HijackLoader, DarkGate, Latrodectus, PrivateLoader and ValleyRAT sit
       below Corroborated on `heldout-mal`. Check whether they share a cause.
       If a fix is not small and independent, it goes under *Later*.
@@ -245,6 +245,16 @@ shipping v1 with the rate written down as a known limit, was declined.
       * **The measurement:** the guest is on it. `dll-rerun-4297322`
         re-runs the 28 malware and 46 benign DLLs whose launch changes.
       * HANDOFF, *Pick up here — 28 Nov evening, the DLL-loader item*.
+
+      **1 Dec: closed.** `dll-rerun-4297322` is complete, 74 of 74 usable.
+      * **Malware DLLs:** 8 -> 12 of 28 Corroborated or stronger, none lost.
+        Three DarkGate and one Latrodectus rose. The four MpClient proxies
+        went from Strongly Corroborated to Corroborated, and two BumbleBee
+        lost their one observation.
+      * **Benign DLLs:** 0 of 46 before and after, and no band moved.
+      * **The held-out numbers stay as recorded** (79.4% and 88.9%). The
+        launch is in-sample for both corpora.
+      * HANDOFF, *Pick up here — 1 Dec, the DLL-loader item closed*.
 
 ### Step 4 — the second module polish pass (1–2 weeks)
 
@@ -294,6 +304,11 @@ Only if RingForge goes to other people (not decided):
 - A YARA scan of set-aside installer scratch on disk, as a third way for it
   to count again (offered 22 Nov, not requested; nothing scans dropped files
   on disk today).
+- The DLL launch fallback: call the export, and relaunch DllMain only if
+  the host dies within seconds. It would get back the MpClient proxies'
+  strong evidence and two BumbleBee observations, and moves no headline
+  number. It needs the orchestrator to run a second root (HANDOFF, *Pick up
+  here — 1 Dec, the DLL-loader item closed*).
 - The `0bw` deployer, the FakeNet shim for `beacon_responder.py`, and the
   stale CA in the guest's Root store (see *Standing items* at the end).
 
