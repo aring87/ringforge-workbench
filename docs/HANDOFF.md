@@ -3853,6 +3853,15 @@ step (move `G:\VMs` off the USB drive) is now also a correctness step.
   * Cases are in `G:\malware-corpus\static-polish-20261201\before2` and
     `\after`.
   * `compare_runs.py` writes `compare.md`.
+* **The result, six of six.**
+  * **Before:** every run had three engine steps with no row. The Hash
+    Only run also showed extraction, strings and capa as "done" when the
+    record says not run, skipped and skipped.
+  * **After:** no row claims more than `runlog.json` supports, in any of
+    the six.
+  * **Verdicts:** the five runs the old window would start gave the same
+    verdict, band and score on both sides. The run with no capa rules
+    folder was refused before, and ran after.
 * **`results_panel_survey.py`** reads all 926 real static case folders from
   the sweeps through the Results panel. No tile is grey, no verdict or
   score differs from the folder, and no skipped VirusTotal lookup reads as
