@@ -142,12 +142,203 @@ def spec_verdict(result: Mapping[str, Any]) -> tuple[str, str]:
     The class comes from the model's `severity`, not from the sentence. The
     wording follows the domain; the band does not.
     """
+    decided = _decided(result)
+    return decided.verdict, severity_class_for_label(decided.severity)
+
+
+def _decided(result: Mapping[str, Any] | None):
+    """The band `combine_case` gives this result in a spec-only case."""
     from static_triage_engine.categories import spec_categories
     from verdict import band
 
     categories, context = spec_categories(dict(result) if result else None)
-    decided = band(categories, context_score=context)
-    return decided.verdict, severity_class_for_label(decided.severity)
+    return band(categories, context_score=context)
+
+
+# ---------------------------------------------------------------------------
+# What the window shows, and what it writes
+# ---------------------------------------------------------------------------
+
+#: The window's tiles, in order. **`Verdict` replaced `Confidence` on 1 Dec.**
+#: The report's banner stopped carrying the parser's confidence on 3 Sep, and
+#: the window kept it in its tile row with no verdict beside it: over the 300
+#: APIs.guru specs it read "high" on 25 of the 27 whose case is "Multiple
+#: Weaknesses". Confidence moved into the Summary, saying what it measures.
+WINDOW_TILES = ("Verdict", "Format", "Version", "Endpoints", "Auth")
+
+
+def _endpoint_lines(items: Sequence[Mapping[str, Any]], detail_key: str,
+                    detail_limit: int, limit: int = 10) -> str:
+    lines: list[str] = []
+    for item in list(items or [])[:limit]:
+        details = item.get(detail_key) or []
+        if isinstance(details, str):
+            details = [details]
+        lines.append(f"{item.get('method', '')} {item.get('path', '')} "
+                     f"[{item.get('risk_level', '')} | score={item.get('risk_score', 0)}]")
+        lines.extend(f"  - {detail}" for detail in details[:detail_limit])
+        lines.append("")
+    return "\n".join(lines).strip()
+
+
+def _top_risky(result: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    """The analyser's list, else the endpoints it rated, riskiest first."""
+    top = list(result.get("top_risky_endpoints") or [])
+    if top:
+        return top
+    endpoints = [ep for ep in result.get("endpoints") or [] if isinstance(ep, Mapping)]
+    return sorted(
+        [ep for ep in endpoints if ep.get("risk_level") == "high" or _int(ep.get("risk_score")) > 0],
+        key=lambda ep: (-_int(ep.get("risk_score")), str(ep.get("path", "")), str(ep.get("method", ""))),
+    )[:10]
+
+
+def window_view(result: Mapping[str, Any] | None, error: str = "") -> dict[str, Any]:
+    """Everything the Spec window shows for one attempt, as text.
+
+    **One attempt, all of it.** The window filled its tiles, Summary, Findings
+    and table only on success and left them alone otherwise, so a spec that
+    failed to parse after one that worked kept the first spec's tiles, table
+    and notes on screen under a status of "Parse failed" -- while the case's
+    verdict had already gone to "Insufficient Coverage". Every attempt now
+    replaces the whole screen.
+
+    `result` is None when nothing ran (a file type it refuses, a path that does
+    not exist, a download that failed); a result with a non-zero `returncode`
+    is a parse that failed, which bands "Insufficient Coverage" exactly as the
+    case does.
+    """
+    blank = {name: "-" for name in WINDOW_TILES}
+    if result is None:
+        message = error or "Nothing was analysed."
+        return {"tiles": blank, "severity": "", "summary": message,
+                "notes": message, "top_risky": "", "recommended": "", "rows": [],
+                "status": message.splitlines()[0]}
+
+    decided = _decided(result)
+    if _int(result.get("returncode")) != 0:
+        why = str(result.get("error") or error or "The parser did not complete.")
+        text = (f"The spec was not parsed: {why}\n\nNothing was read, so every "
+                f"count is missing rather than zero, and the verdict is "
+                f"{decided.verdict}.")
+        tiles = dict(blank, Verdict=decided.verdict)
+        return {"tiles": tiles, "severity": decided.severity, "summary": text,
+                "notes": text, "top_risky": "", "recommended": "", "rows": [],
+                "status": f"Parse failed: {why}"}
+
+    summary = result.get("summary") or {}
+    title = result.get("title") or Path(str(result.get("input_file", "spec"))).name
+    warnings = list(result.get("parser_warnings") or [])
+    lines = [
+        f"Title: {title}",
+        f"Format: {result.get('format', '-')}",
+        f"Type: {result.get('spec_type', '-')}",
+        f"Servers: {', '.join(str(s) for s in result.get('servers') or []) or 'none'}",
+        (f"Methods: GET {_int(summary.get('get_count'))} | POST {_int(summary.get('post_count'))} | "
+         f"PUT {_int(summary.get('put_count'))} | PATCH {_int(summary.get('patch_count'))} | "
+         f"DELETE {_int(summary.get('delete_count'))}"),
+        (f"Parser confidence: {result.get('confidence') or '-'} ({len(warnings)} warning(s)) "
+         f"-- how much of the document was read, not how risky the API is"),
+    ]
+    if result.get("source_url"):
+        lines.append(f"Downloaded from: {result['source_url']}")
+
+    notes = list(result.get("risk_notes") or [])
+    sections = ["Risk Notes\n" + ("\n".join(f"- {x}" for x in notes) if notes
+                                  else "- No risk notes generated.")]
+    if warnings:
+        sections.append("Parser Warnings\n" + "\n".join(f"- {x}" for x in warnings))
+    unresolved = list(result.get("unresolved_refs") or [])
+    if unresolved:
+        more = f"\n- ... and {len(unresolved) - 10} more" if len(unresolved) > 10 else ""
+        sections.append("Unresolved Refs\n" + "\n".join(f"- {x}" for x in unresolved[:10]) + more)
+
+    endpoints = [ep for ep in result.get("endpoints") or [] if isinstance(ep, Mapping)]
+    rows = [(ep.get("method", ""), ep.get("path", ""), ep.get("summary", ""),
+             endpoint_auth(ep), endpoint_auth_source(ep), ep.get("risk_level", ""),
+             len(ep.get("parameters") or []), ", ".join(endpoint_flags(ep)))
+            for ep in endpoints]
+    count = _int(summary.get("endpoint_count"))
+    tiles = {
+        "Verdict": decided.verdict,
+        "Format": result.get("format") or "-",
+        "Version": result.get("version") or "-",
+        "Endpoints": str(count),
+        "Auth": auth_line(result.get("auth_summary")),
+    }
+    return {
+        "tiles": tiles,
+        "severity": decided.severity,
+        "summary": "\n".join(lines),
+        "notes": "\n\n".join(sections),
+        "top_risky": _endpoint_lines(_top_risky(result), "risk_reasons", 4)
+        or "No high-risk endpoints identified.",
+        "recommended": _endpoint_lines(result.get("recommended_tests") or [], "tests", 5)
+        or "No recommended tests generated.",
+        "rows": rows,
+        "status": f"Parsed {count} endpoints: {decided.verdict}",
+    }
+
+
+def safe_spec_name(source: Path | None) -> str:
+    stem = source.stem if source is not None else "spec"
+    name = "".join(c if c.isalnum() or c in ("-", "_") else "_" for c in stem).strip("_")
+    return name or "spec"
+
+
+def write_spec_outputs(spec_dir: Path, result: Mapping[str, Any], source: Path | None,
+                       stamp: str) -> tuple[Path, Path]:
+    """Every file the window writes for one attempt; returns (latest JSON, latest page).
+
+    Lifted out of the window unchanged in what it writes, which is the same
+    result under five names `combine_case` may read (it takes the newest) plus
+    the latest-by-name copies, a run folder and the original spec. A failed
+    parse is written too: the engine has already written it to
+    `api_spec_analysis.json`, so the case's verdict is the failure's, and the
+    window's latest page has to say the same thing.
+    """
+    import json
+    import shutil
+
+    def dump(path: Path, data: Any) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+
+    spec_dir = Path(spec_dir)
+    name = safe_spec_name(source)
+    page = build_spec_report(result)
+    data = dict(result)
+
+    latest_json = spec_dir / "spec_inventory_latest.json"
+    latest_html = spec_dir / "spec_inventory_latest.html"
+    dump(spec_dir / "api_spec_analysis.json", data)
+    dump(latest_json, data)
+    latest_html.write_text(page, encoding="utf-8")
+    dump(spec_dir / f"spec_inventory_latest_{name}.json", data)
+    (spec_dir / f"spec_inventory_latest_{name}.html").write_text(page, encoding="utf-8")
+    dump(spec_dir / "metadata" / "api_spec_analysis.json", data)
+
+    run_dir = spec_dir / "runs" / f"{stamp}_{name}"
+    dump(run_dir / "api_spec_analysis.json", data)
+    dump(run_dir / "spec_inventory.json", data)
+    (run_dir / "spec_inventory.html").write_text(page, encoding="utf-8")
+
+    if source is not None and source.exists():
+        try:
+            original = f"original_{name}{source.suffix.lower()}"
+            (spec_dir / "originals").mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, spec_dir / "originals" / original)
+            shutil.copy2(source, run_dir / original)
+        except OSError:
+            pass
+
+    # Legacy copies, latest only, for readers written before `spec_analysis/`.
+    case_dir = spec_dir.parent
+    dump(case_dir / "spec" / "api_spec_analysis.json", data)
+    dump(case_dir / "spec" / "spec_inventory_latest.json", data)
+    (case_dir / "spec" / "spec_inventory_latest.html").write_text(page, encoding="utf-8")
+    dump(case_dir / "api_spec_analysis.json", data)
+    return latest_json, latest_html
 
 
 def _int(value: Any, default: int = 0) -> int:
@@ -299,6 +490,7 @@ def build_spec_report(result: Mapping[str, Any]) -> str:
         <div class="card">
             <div class="section-head"><h2>Summary</h2></div>
             <table class="kv">
+                {f'<tr><th>Downloaded From</th><td>{_esc(result.get("source_url"))}</td></tr>' if result.get("source_url") else ""}
                 <tr><th>Servers</th><td>{_esc(", ".join(str(x) for x in result.get("servers") or []) or "none")}</td></tr>
                 <tr><th>Methods</th><td>GET {_int(summary.get("get_count"))} | POST {_int(summary.get("post_count"))} | PUT {_int(summary.get("put_count"))} | PATCH {_int(summary.get("patch_count"))} | DELETE {_int(summary.get("delete_count"))}</td></tr>
                 <tr><th>Admin-like Routes</th><td>{_int(summary.get("admin_like_route_count"))}</td></tr>

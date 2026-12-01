@@ -2,8 +2,8 @@ from __future__ import annotations
 import re
 import urllib.request
 import urllib.parse
-import json
 import shutil
+import tempfile
 import tkinter as tk
 import webbrowser
 import os
@@ -25,17 +25,11 @@ except Exception:
 from gui.api_window import APIAnalysisWindow
 from static_triage_engine.api_spec_analysis import analyze_api_spec as engine_analyze_api_spec
 from static_triage_engine.spec_report import (
-    auth_line,
+    WINDOW_TILES,
     build_spec_report,
-    endpoint_auth,
-    endpoint_auth_source,
-    endpoint_flags,
+    window_view,
+    write_spec_outputs,
 )
-
-
-def _safe_json_write(path: Path, data: Any) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
 
 
 class SpecAnalysisWindow(tk.Toplevel):
@@ -53,11 +47,9 @@ class SpecAnalysisWindow(tk.Toplevel):
             value="Load an OpenAPI or Swagger spec to analyze endpoints, authentication, and API risk indicators."
         )
 
-        self.spec_format_var = tk.StringVar(value="-")
-        self.spec_version_var = tk.StringVar(value="-")
-        self.spec_endpoint_count_var = tk.StringVar(value="-")
-        self.spec_auth_var = tk.StringVar(value="-")
-        self.spec_confidence_var = tk.StringVar(value="-")
+        # Verdict, Format, Version, Endpoints, Auth: `spec_report.WINDOW_TILES`.
+        self.tile_vars = {name: tk.StringVar(value="-") for name in WINDOW_TILES}
+        self.verdict_value_label = None
 
         self.last_spec_dir: Optional[Path] = None
         self.last_html_report: Optional[Path] = None
@@ -107,21 +99,26 @@ class SpecAnalysisWindow(tk.Toplevel):
 
         return "spec_case"
 
-    def _ensure_spec_dir(self) -> Path:
-        project_root = app_root()
+    def _case_dir(self) -> Path:
+        """Where this window's case is, without creating anything."""
         case_root = (
             Path(self.app.case_root_var.get().strip())
             if hasattr(self.app, "case_root_var") and self.app.case_root_var.get().strip()
-            else (project_root / "cases")
+            else (app_root() / "cases")
         )
-        case_root.mkdir(parents=True, exist_ok=True)
+        return case_root / self._current_case_name()
 
-        case_dir = case_root / self._current_case_name()
-        case_dir.mkdir(parents=True, exist_ok=True)
+    def _ensure_spec_dir(self) -> Path:
+        """The case's `spec_analysis` folder, created.
 
-        spec_dir = case_dir / "spec_analysis"
+        Called only once there is something to write. It used to run first,
+        so a refused file type, a path that did not exist, a URL that 404'd,
+        or a press of Open Latest Report / Open Case Files before any analysis
+        each left an empty case folder behind -- which `combine_case` then
+        read as a malware case with nothing collected.
+        """
+        spec_dir = self._case_dir() / "spec_analysis"
         spec_dir.mkdir(parents=True, exist_ok=True)
-
         self.last_spec_dir = spec_dir
         return spec_dir
 
@@ -230,18 +227,19 @@ class SpecAnalysisWindow(tk.Toplevel):
         for i in range(5):
             metrics.columnconfigure(i, weight=1)
 
-        self._build_metric_card(metrics, 0, "Format", self.spec_format_var)
-        self._build_metric_card(metrics, 1, "Version", self.spec_version_var)
-        self._build_metric_card(metrics, 2, "Endpoints", self.spec_endpoint_count_var)
-        self._build_metric_card(metrics, 3, "Auth", self.spec_auth_var)
-        self._build_metric_card(metrics, 4, "Confidence", self.spec_confidence_var)
+        for col, name in enumerate(WINDOW_TILES):
+            value = self._build_metric_card(metrics, col, name, self.tile_vars[name])
+            if name == "Verdict":
+                self.verdict_value_label = value
 
-    def _build_metric_card(self, parent: tk.Misc, col: int, title: str, var: tk.StringVar) -> None:
+    def _build_metric_card(self, parent: tk.Misc, col: int, title: str, var: tk.StringVar) -> ttk.Label:
         card = ttk.Frame(parent, style="SummaryCard.TFrame")
         card.grid(row=0, column=col, sticky="ew", padx=(0 if col == 0 else 8, 0), pady=10)
         card.columnconfigure(0, weight=1)
         ttk.Label(card, text=title, style="SummaryLabel.TLabel").grid(row=0, column=0, sticky="w", padx=12, pady=(10, 2))
-        ttk.Label(card, textvariable=var, style="SummaryValue.TLabel").grid(row=1, column=0, sticky="w", padx=12, pady=(0, 10))
+        value = ttk.Label(card, textvariable=var, style="SummaryValue.TLabel")
+        value.grid(row=1, column=0, sticky="w", padx=12, pady=(0, 10))
+        return value
 
     def _build_main_body(self, parent: tk.Misc) -> None:
         body = ttk.Frame(parent, style="App.TFrame")
@@ -455,126 +453,39 @@ class SpecAnalysisWindow(tk.Toplevel):
     # -------------------------------------------------------------------------
 
     def _populate_result(self, result: dict[str, Any]) -> None:
+        self._show(window_view(result))
+
+    def _show(self, view: dict[str, Any]) -> None:
+        """Put one attempt on screen, replacing everything the last one showed.
+
+        The text is `spec_report.window_view`'s, shared with the tests; the
+        table rows use the same builders as the exported page, so `upload` and
+        the auth names read the same in both.
+        """
         for item in self.tree.get_children():
             self.tree.delete(item)
 
-        # Onboarding is done once there is a result; its room goes to the
+        # Onboarding is done once there is an attempt; its room goes to the
         # result boxes above it.
         self.getting_started_card.grid_remove()
 
-        summary = result.get("summary", {})
-        title = result.get("title") or Path(result.get("input_file", "spec")).name
+        for name, var in self.tile_vars.items():
+            var.set(view["tiles"].get(name, "-"))
+        if self.verdict_value_label is not None:
+            try:
+                fg, _bg = T.status_colors(view.get("severity") or view["tiles"].get("Verdict", ""))
+                self.verdict_value_label.configure(foreground=fg)
+            except Exception:
+                pass
 
-        self.spec_format_var.set(result.get("format", "") or "-")
-        self.spec_version_var.set(result.get("version", "") or "-")
-        self.spec_endpoint_count_var.set(str(summary.get("endpoint_count", 0)))
-        self.spec_auth_var.set(auth_line(result.get("auth_summary")))
-        self.spec_confidence_var.set(str(result.get("confidence", "-")))
+        self.summary_var.set(view["summary"])
+        for widget, key in ((self.notes_text, "notes"), (self.top_risky_text, "top_risky"),
+                            (self.recommended_tests_text, "recommended")):
+            widget.delete("1.0", "end")
+            widget.insert("1.0", view[key])
 
-        self.summary_var.set(
-            f"Title: {title}\n"
-            f"Format: {result.get('format', '-')}\n"
-            f"Type: {result.get('spec_type', '-')}\n"
-            f"Servers: {', '.join(result.get('servers', [])) or 'none'}\n"
-            f"Methods: GET {summary.get('get_count',0)} | POST {summary.get('post_count',0)} | "
-            f"PUT {summary.get('put_count',0)} | PATCH {summary.get('patch_count',0)} | "
-            f"DELETE {summary.get('delete_count',0)}"
-        )
-
-        notes = result.get("risk_notes", []) or []
-        parser_warnings = result.get("parser_warnings", []) or []
-        unresolved_refs = result.get("unresolved_refs", []) or []
-
-        sections = []
-        if notes:
-            sections.append("Risk Notes\n" + "\n".join(f"- {x}" for x in notes))
-        else:
-            sections.append("Risk Notes\n- No risk notes generated.")
-
-        if parser_warnings:
-            sections.append("Parser Warnings\n" + "\n".join(f"- {x}" for x in parser_warnings))
-
-        if unresolved_refs:
-            preview = unresolved_refs[:10]
-            sections.append(
-                "Unresolved Refs\n"
-                + "\n".join(f"- {x}" for x in preview)
-                + (f"\n- ... and {len(unresolved_refs) - len(preview)} more" if len(unresolved_refs) > 10 else "")
-            )
-
-        self.notes_text.delete("1.0", "end")
-        self.notes_text.insert("1.0", "\n\n".join(sections))
-
-        self.top_risky_text.delete("1.0", "end")
-        top_risky = result.get("top_risky_endpoints", []) or []
-
-        if not top_risky:
-            endpoints = result.get("endpoints", []) or []
-            top_risky = sorted(
-                [ep for ep in endpoints if ep.get("risk_level") == "high" or int(ep.get("risk_score", 0)) > 0],
-                key=lambda ep: (-int(ep.get("risk_score", 0)), str(ep.get("path", "")), str(ep.get("method", ""))),
-            )[:10]
-
-        if top_risky:
-            lines = []
-            for item in top_risky[:10]:
-                method = item.get("method", "")
-                path = item.get("path", "")
-                level = item.get("risk_level", "")
-                score = item.get("risk_score", 0)
-                reasons = item.get("risk_reasons", []) or []
-                if isinstance(reasons, str):
-                    reasons = [reasons]
-
-                lines.append(f"{method} {path} [{level} | score={score}]")
-                for reason in reasons[:4]:
-                    lines.append(f"  - {reason}")
-                lines.append("")
-
-            self.top_risky_text.insert("1.0", "\n".join(lines).strip())
-        else:
-            self.top_risky_text.insert("1.0", "No high-risk endpoints identified.")
-
-        self.recommended_tests_text.delete("1.0", "end")
-        recs = result.get("recommended_tests", []) or []
-
-        if recs:
-            lines = []
-            for item in recs[:10]:
-                method = item.get("method", "")
-                path = item.get("path", "")
-                level = item.get("risk_level", "")
-                score = item.get("risk_score", 0)
-                tests = item.get("tests", []) or []
-                if isinstance(tests, str):
-                    tests = [tests]
-                lines.append(f"{method} {path} [{level} | score={score}]")
-                for test in tests[:5]:
-                    lines.append(f"  - {test}")
-                lines.append("")
-            self.recommended_tests_text.insert("1.0", "\n".join(lines).strip())
-        else:
-            self.recommended_tests_text.insert("1.0", "No recommended tests generated.")
-
-        # One row builder for the screen and the page. The window used to grow
-        # its own, and it was missing `upload` -- so a file-upload endpoint was
-        # flagged in the exported report and unflagged in the table the analyst
-        # was actually looking at.
-        for ep in result.get("endpoints", []):
-            self.tree.insert(
-                "",
-                "end",
-                values=(
-                    ep.get("method", ""),
-                    ep.get("path", ""),
-                    ep.get("summary", ""),
-                    endpoint_auth(ep),
-                    endpoint_auth_source(ep),
-                    ep.get("risk_level", ""),
-                    len(ep.get("parameters") or []),
-                    ", ".join(endpoint_flags(ep)),
-                ),
-            )
+        for row in view["rows"]:
+            self.tree.insert("", "end", values=row)
 
     # -------------------------------------------------------------------------
     # HTML RENDERING / REPORTS
@@ -592,8 +503,9 @@ class SpecAnalysisWindow(tk.Toplevel):
 
     def _download_spec_url(self, url: str, spec_dir: Path) -> Path:
         """
-        Download an OpenAPI/Swagger spec URL into the current spec_analysis folder
-        and return the local file path.
+        Download an OpenAPI/Swagger spec URL under `spec_dir` and return the
+        local file path. `_parse_spec` hands it a scratch folder and moves the
+        file into the case only once it has arrived.
         """
         spec_dir.mkdir(parents=True, exist_ok=True)
 
@@ -632,87 +544,12 @@ class SpecAnalysisWindow(tk.Toplevel):
         return output_path
     
     def _save_report_files(self, result: dict[str, Any]) -> tuple[Path, Path]:
+        """Every file for this attempt: `spec_report.write_spec_outputs`."""
         spec_dir = self._ensure_spec_dir()
-
-        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         src = Path(self.spec_path_var.get().strip())
-        spec_name = src.stem if src.exists() else "spec"
-        safe_spec_name = "".join(c if c.isalnum() or c in ("-", "_") else "_" for c in spec_name)
-        safe_spec_name = safe_spec_name.strip("_") or "spec"
-
-        html_text = self._render_html(result)
-
-        # ------------------------------------------------------------------
-        # Canonical latest outputs used by Spec window, Unified Report, scoring,
-        # and other readers.
-        # ------------------------------------------------------------------
-        api_spec_json = spec_dir / "api_spec_analysis.json"
-        latest_json = spec_dir / "spec_inventory_latest.json"
-        latest_html = spec_dir / "spec_inventory_latest.html"
-
-        _safe_json_write(api_spec_json, result)
-        _safe_json_write(latest_json, result)
-        latest_html.write_text(html_text, encoding="utf-8")
-
-        # Optional latest-by-spec-name outputs. These are useful when testing
-        # multiple specs in one case but still avoid timestamp clutter.
-        named_latest_json = spec_dir / f"spec_inventory_latest_{safe_spec_name}.json"
-        named_latest_html = spec_dir / f"spec_inventory_latest_{safe_spec_name}.html"
-
-        _safe_json_write(named_latest_json, result)
-        named_latest_html.write_text(html_text, encoding="utf-8")
-
-        # ------------------------------------------------------------------
-        # Metadata copy for compatibility with Unified Report/module detection.
-        # ------------------------------------------------------------------
-        metadata_dir = spec_dir / "metadata"
-        metadata_dir.mkdir(parents=True, exist_ok=True)
-        _safe_json_write(metadata_dir / "api_spec_analysis.json", result)
-
-        # ------------------------------------------------------------------
-        # Historical run folder. This keeps old runs without cluttering root.
-        # ------------------------------------------------------------------
-        runs_dir = spec_dir / "runs"
-        run_dir = runs_dir / f"{timestamp}_{safe_spec_name}"
-        run_dir.mkdir(parents=True, exist_ok=True)
-
-        run_json = run_dir / "api_spec_analysis.json"
-        run_inventory_json = run_dir / "spec_inventory.json"
-        run_inventory_html = run_dir / "spec_inventory.html"
-
-        _safe_json_write(run_json, result)
-        _safe_json_write(run_inventory_json, result)
-        run_inventory_html.write_text(html_text, encoding="utf-8")
-
-        # ------------------------------------------------------------------
-        # Preserve source spec.
-        # Keep latest original in spec_analysis\originals and per-run copy in runs.
-        # ------------------------------------------------------------------
-        if src.exists():
-            try:
-                originals_dir = spec_dir / "originals"
-                originals_dir.mkdir(parents=True, exist_ok=True)
-
-                original_name = f"original_{safe_spec_name}{src.suffix.lower()}"
-                shutil.copy2(src, originals_dir / original_name)
-                shutil.copy2(src, run_dir / original_name)
-            except Exception:
-                pass
-
-        # ------------------------------------------------------------------
-        # Legacy compatibility copies.
-        # Keep only latest files here so old readers/releases still work.
-        # ------------------------------------------------------------------
-        case_dir = spec_dir.parent
-        legacy_spec_dir = case_dir / "spec"
-        legacy_spec_dir.mkdir(parents=True, exist_ok=True)
-
-        _safe_json_write(legacy_spec_dir / "api_spec_analysis.json", result)
-        _safe_json_write(legacy_spec_dir / "spec_inventory_latest.json", result)
-        (legacy_spec_dir / "spec_inventory_latest.html").write_text(html_text, encoding="utf-8")
-
-        _safe_json_write(case_dir / "api_spec_analysis.json", result)
-
+        latest_json, latest_html = write_spec_outputs(
+            spec_dir, result, src if src.exists() else None,
+            datetime.now().strftime("%Y%m%d_%H%M%S"))
         self.last_json_report = latest_json
         self.last_html_report = latest_html
         return latest_json, latest_html
@@ -733,40 +570,62 @@ class SpecAnalysisWindow(tk.Toplevel):
             self.status_var.set("No spec selected")
             return
 
+        # Nothing is created in the case until there is a spec to analyse: a
+        # download lands in a scratch folder first, and a refused or missing
+        # file stops before any folder is made.
+        scratch: Optional[Path] = None
+        source_url = ""
         try:
-            spec_dir = self._ensure_spec_dir()
-
             if self._is_url(raw_input):
                 self.status_var.set("Downloading API spec URL...")
                 self.update_idletasks()
 
-                spec_path = self._download_spec_url(raw_input, spec_dir)
-                self.spec_path_var.set(str(spec_path))
+                scratch = Path(tempfile.mkdtemp(prefix="ringforge-spec-"))
+                spec_path = self._download_spec_url(raw_input, scratch)
+                source_url = raw_input
             else:
                 spec_path = Path(raw_input)
 
+            refusal = ""
             if spec_path.suffix.lower() not in {".json", ".yaml", ".yml"}:
-                messagebox.showerror(
-                    "Spec Analysis",
-                    "API Spec Analysis only accepts .json, .yaml, or .yml files.",
-                    parent=self,
-                )
-                self.status_var.set("Invalid spec file type")
+                refusal, status = "API Spec Analysis only accepts .json, .yaml, or .yml files.", "Invalid spec file type"
+            elif not spec_path.exists():
+                refusal, status = f"Spec file not found:\n{spec_path}", "Spec file not found"
+            if refusal:
+                self._show(window_view(None, refusal))
+                messagebox.showerror("Spec Analysis", refusal, parent=self)
+                self.status_var.set(status)
                 return
 
-            if not spec_path.exists():
-                messagebox.showerror(
-                    "Spec Analysis",
-                    f"Spec file not found:\n{spec_path}",
-                    parent=self,
-                )
-                self.status_var.set("Spec file not found")
-                return
+            spec_dir = self._ensure_spec_dir()
+            if scratch is not None:
+                # Kept in the case, and the URL is kept with the result: the
+                # field used to be overwritten with the local copy and the
+                # address it came from was recorded nowhere.
+                target = spec_dir / "downloaded_specs" / spec_path.name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(spec_path, target)
+                spec_path = target
+                self.spec_path_var.set(str(spec_path))
 
             self.status_var.set("Analyzing spec...")
             self.update_idletasks()
 
             result = engine_analyze_api_spec(spec_path, spec_dir)
+            if source_url and isinstance(result, dict):
+                result["source_url"] = source_url
+
+            # **A failed parse is shown and written like any other attempt.**
+            # The engine has already written it where `combine_case` reads, so
+            # the case says "Insufficient Coverage"; returning early here left
+            # the previous spec's tiles on screen and its page as the latest.
+            self.last_result = result
+            self.app.latest_spec_result = result if isinstance(result, dict) else {}
+            view = window_view(result)
+            self._show(view)
+            self._save_report_files(result)
+            self.app.case_dir_detected = spec_dir.parent
+            self.status_var.set(view["status"])
 
             if result.get("returncode") != 0:
                 messagebox.showerror(
@@ -774,32 +633,18 @@ class SpecAnalysisWindow(tk.Toplevel):
                     result.get("error", "Unknown error"),
                     parent=self,
                 )
-                self.status_var.set("Parse failed")
-                return
-
-            self.last_result = result
-            self.app.latest_spec_result = result if isinstance(result, dict) else {}
-            self._populate_result(result)
-            self._save_report_files(result)
-
-            project_root = app_root()
-            case_root = (
-                Path(self.app.case_root_var.get().strip())
-                if hasattr(self.app, "case_root_var") and self.app.case_root_var.get().strip()
-                else (project_root / "cases")
-            )
-            case_dir = case_root / self._current_case_name()
-            self.app.case_dir_detected = case_dir
-
-            self.status_var.set(f"Parsed {result.get('summary', {}).get('endpoint_count', 0)} endpoints")
 
         except Exception as e:
+            self._show(window_view(None, f"Could not analyze spec: {e}"))
             messagebox.showerror(
                 "Spec Analysis",
                 f"Could not analyze spec:\n{e}",
                 parent=self,
             )
             self.status_var.set("Spec analysis failed")
+        finally:
+            if scratch is not None:
+                shutil.rmtree(scratch, ignore_errors=True)
 
     def _save_html_report(self) -> None:
         if not self.last_result:
@@ -828,10 +673,8 @@ class SpecAnalysisWindow(tk.Toplevel):
         The button should always open:
             spec_analysis/spec_inventory_latest.html
         """
-        spec_dir = self.last_spec_dir
-
-        if spec_dir is None:
-            spec_dir = self._ensure_spec_dir()
+        # Looking is not writing: this used to create the case folder.
+        spec_dir = self.last_spec_dir or (self._case_dir() / "spec_analysis")
 
         latest_html = Path(spec_dir) / "spec_inventory_latest.html"
 
@@ -859,12 +702,11 @@ class SpecAnalysisWindow(tk.Toplevel):
             self.status_var.set("Could not open HTML report")
 
     def _open_case_files(self) -> None:
-        spec_dir = self.last_spec_dir
-        if spec_dir is None:
-            candidate = self._ensure_spec_dir()
-            spec_dir = candidate if candidate.exists() else None
+        # Looking is not writing: this used to create the folder it then
+        # opened, empty.
+        spec_dir = self.last_spec_dir or (self._case_dir() / "spec_analysis")
 
-        if spec_dir is None or not spec_dir.exists():
+        if not spec_dir.exists():
             messagebox.showinfo("Open Case Files", "No spec case folder was found yet.", parent=self)
             return
 

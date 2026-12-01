@@ -324,7 +324,22 @@ One module at a time, each closed in HANDOFF before the next starts:
         from a task-snapshot artifact its record is too old to show.
       * HANDOFF, *Pick up here — 1 Dec, Dynamic Analysis closed*.
 - [ ] Spec Analysis, including its two views that disagree: a product
-      decision to make, not a bug
+      decision to make, not a bug. **1 Dec: the window is done; three
+      proposals wait.**
+      * **Used, not read:** the real window's methods driven over the 300
+        APIs.guru specs and 11 awkward inputs, before (`db186a6`) and after,
+        beside the engine's result, the page and the case's verdict; and
+        through the main window's states. Screenshots.
+      * **Fixed:** no verdict on screen (the "Confidence" tile was the
+        parser's); a failed parse after a good one left the good one on
+        screen; refused inputs, 404 URLs and the Open buttons created empty
+        case folders; a downloaded spec lost its URL. The logic is in
+        `static_triage_engine/spec_report.py`. No case verdict moved.
+      * **Proposed, waiting:** name a spec's case after the spec (by default
+        it joins the last sample's malware case); a document with no
+        endpoints is "Insufficient Coverage" (4 of 300); the two views
+        (B1 moves 53 of 300, B2 59).
+      * HANDOFF, *Pick up here — 1 Dec night, Spec Analysis*.
 - [ ] Browser Extension
 - [ ] Manual API Tester
 - [ ] Unified Report, which now has to present DLL launches (host, export,
