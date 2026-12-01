@@ -323,9 +323,8 @@ One module at a time, each closed in HANDOFF before the next starts:
         `954eb2e`). `crashhelper_e66cae5f` still reads Elevated Attention,
         from a task-snapshot artifact its record is too old to show.
       * HANDOFF, *Pick up here — 1 Dec, Dynamic Analysis closed*.
-- [ ] Spec Analysis, including its two views that disagree: a product
-      decision to make, not a bug. **1 Dec: the window is done; three
-      proposals wait.**
+- [x] Spec Analysis, including its two views that disagree: a product
+      decision to make, not a bug. **1 Dec: closed.**
       * **Used, not read:** the real window's methods driven over the 300
         APIs.guru specs and 11 awkward inputs, before (`db186a6`) and after,
         beside the engine's result, the page and the case's verdict; and
@@ -335,11 +334,17 @@ One module at a time, each closed in HANDOFF before the next starts:
         screen; refused inputs, 404 URLs and the Open buttons created empty
         case folders; a downloaded spec lost its URL. The logic is in
         `static_triage_engine/spec_report.py`. No case verdict moved.
-      * **Proposed, waiting:** name a spec's case after the spec (by default
-        it joins the last sample's malware case); a document with no
-        endpoints is "Insufficient Coverage" (4 of 300); the two views
-        (B1 moves 53 of 300, B2 59).
-      * HANDOFF, *Pick up here — 1 Dec night, Spec Analysis*.
+      * **Agreed by the user and made, each measured first:**
+        * a spec's case is named after the spec, since by default it joined
+          the last sample's malware case;
+        * a document with no endpoints is "Insufficient Coverage" (4 of 300);
+        * the two views: option B3, a weak
+          `destructive_endpoint_without_declared_auth`, which moves 32 of 300.
+        * "Needs Review" or above on the 300 went from 138 to 160. Petstore is
+          "Needs Review".
+      * **Left:** the Unified Report bands a spec-only case with the additive
+        display score; that is the Unified Report item.
+      * HANDOFF, *Pick up here — 1 Dec night, Spec Analysis closed*.
 - [ ] Browser Extension
 - [ ] Manual API Tester
 - [ ] Unified Report, which now has to present DLL launches (host, export,

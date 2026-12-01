@@ -35,8 +35,10 @@ from pathlib import Path
 
 from static_triage_engine.api_spec_analysis import analyze_api_spec
 from static_triage_engine.combine_case import combine_case
+from static_triage_engine.run_progress import case_name_for
 from static_triage_engine.spec_report import (
     WINDOW_TILES,
+    spec_case_name,
     spec_verdict,
     window_view,
     write_spec_outputs,
@@ -131,6 +133,41 @@ class TheWindowShowsTheBand(unittest.TestCase):
         self.assertEqual(view["rows"], [])
 
 
+SAMPLE = "C:/samples/default-browser-agent_f17f02d7.exe"
+
+
+class ASpecGetsACaseOfItsOwn(unittest.TestCase):
+    """Agreed 1 Dec. The main window's case field follows its sample and is
+    saved in `config.json`, so a spec used to join the last sample's malware
+    case -- and turned the measured one from "Low Suspicion" to "Needs
+    Review" with a posture finding about an unrelated API."""
+
+    def test_it_is_named_after_the_spec(self) -> None:
+        self.assertEqual(spec_case_name("", "", "G:/specs/petstore3_openapi.json"),
+                         case_name_for("petstore3_openapi"))
+
+    def test_a_case_the_main_window_derived_from_its_sample_is_not_used(self) -> None:
+        stem = "default-browser-agent_f17f02d7"
+        for derived in (case_name_for(stem), stem[:64]):
+            with self.subTest(derived=derived):
+                self.assertEqual(spec_case_name(derived, SAMPLE, "G:/specs/billing-api.yaml"),
+                                 "billing-api")
+
+    def test_a_typed_case_is_used_as_typed(self) -> None:
+        self.assertEqual(spec_case_name("Incident 42", SAMPLE, "G:/specs/billing-api.yaml"),
+                         "Incident 42")
+        self.assertEqual(spec_case_name("Incident 42", "", "G:/specs/billing-api.yaml"),
+                         "Incident 42")
+
+    def test_a_url_is_named_after_its_file(self) -> None:
+        self.assertEqual(spec_case_name("", "", "https://api.example.test/v3/openapi.json?x=1"),
+                         "openapi")
+
+    def test_two_specs_from_an_empty_main_window_get_two_cases(self) -> None:
+        self.assertNotEqual(spec_case_name("", "", "G:/a/petstore.json"),
+                            spec_case_name("", "", "G:/a/billing.json"))
+
+
 class _Var:
     def __init__(self, value=""):
         self.value = value
@@ -194,9 +231,9 @@ class TheWindowsOwnMethods(unittest.TestCase):
         self.sw.messagebox, self.sw.webbrowser = self._saved
         shutil.rmtree(self.root, ignore_errors=True)
 
-    def _window(self, case="spec-case"):
+    def _window(self, case="spec-case", sample=""):
         W = self.sw.SpecAnalysisWindow
-        app = types.SimpleNamespace(case_var=_Var(case), sample_var=_Var(""),
+        app = types.SimpleNamespace(case_var=_Var(case), sample_var=_Var(sample),
                                     case_root_var=_Var(str(self.cases)))
         app._open_path = lambda path: self.opened.append(str(path))
         w = types.SimpleNamespace(
@@ -232,6 +269,20 @@ class TheWindowsOwnMethods(unittest.TestCase):
         self.assertEqual(case["verdict"], "Insufficient Coverage")
         page = Path(w.last_html_report).read_text(encoding="utf-8")
         self.assertIn("The spec was not parsed", page)
+
+    def test_a_spec_does_not_join_the_loaded_samples_case(self) -> None:
+        # The main window's state after picking a sample: the case field
+        # holds what it derived. The sample's case exists, as it would.
+        sample_case = case_name_for("default-browser-agent_f17f02d7")
+        (self.cases / sample_case).mkdir(parents=True)
+        spec = self.root / "admin-api.json"
+        spec.write_text(json.dumps(ADMIN_OPT_OUT), encoding="utf-8")
+        w = self._window(case=sample_case, sample=SAMPLE)
+        self._analyse(w, spec)
+
+        self.assertEqual(sorted(p.name for p in (self.cases / sample_case).iterdir()), [])
+        self.assertEqual(Path(w.last_spec_dir).parent.name, "admin-api")
+        self.assertTrue(w.status_var.get().endswith("-- case admin-api"))
 
     def test_a_refused_or_missing_file_creates_no_folder(self) -> None:
         notes = self.root / "notes.txt"

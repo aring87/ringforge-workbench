@@ -125,10 +125,12 @@ def spec_verdict(result: Mapping[str, Any]) -> tuple[str, str]:
     **Two bands were available and the report used neither.**
     `combine_case` already runs `spec_categories` over this exact result to
     feed the Combined Score, and `verdict/case_summary` computes an additive
-    display score for spec-only cases in the Unified Report. They disagree --
-    the reference `petstore3` spec is "No Weaknesses Found" under one and
-    "Medium API Spec Risk &middot; 47/100" under the other -- which is the
-    product question `case_summary` records as still open.
+    display score for spec-only cases in the Unified Report. They disagreed --
+    the reference `petstore3` spec was "No Weaknesses Found" under one and
+    "Medium API Spec Risk &middot; 47/100" under the other. Since 1 Dec the
+    band counts destructive operations left silent under a declared scheme
+    (`destructive_endpoint_without_declared_auth`), and Petstore is "Needs
+    Review"; the two still measure different things.
 
     The banner takes the **corroboration band**: it is the model, it is
     computed from this result already, and every other report in this
@@ -244,8 +246,14 @@ def window_view(result: Mapping[str, Any] | None, error: str = "") -> dict[str, 
         lines.append(f"Downloaded from: {result['source_url']}")
 
     notes = list(result.get("risk_notes") or [])
-    sections = ["Risk Notes\n" + ("\n".join(f"- {x}" for x in notes) if notes
-                                  else "- No risk notes generated.")]
+    sections = []
+    if _int(summary.get("endpoint_count")) == 0:
+        empty = (f"No endpoints were found, so nothing in this document was "
+                 f"reviewed and the verdict is {decided.verdict}.")
+        lines.insert(0, empty)
+        sections.append(empty)
+    sections.append("Risk Notes\n" + ("\n".join(f"- {x}" for x in notes) if notes
+                                      else "- No risk notes generated."))
     if warnings:
         sections.append("Parser Warnings\n" + "\n".join(f"- {x}" for x in warnings))
     unresolved = list(result.get("unresolved_refs") or [])
@@ -278,6 +286,47 @@ def window_view(result: Mapping[str, Any] | None, error: str = "") -> dict[str, 
         "rows": rows,
         "status": f"Parsed {count} endpoints: {decided.verdict}",
     }
+
+
+def spec_case_name(case_field: str, sample: str, spec: str) -> str:
+    """The case a spec goes into: named after the spec, unless a case was typed.
+
+    **Agreed by the user, 1 Dec.** The window used the main window's case
+    field, and since `1f288aa` that field follows the loaded sample and is
+    saved in `config.json`. So by default a spec joined the last sample's
+    malware case, and its posture findings moved that case's malware verdict:
+    the measured case went from "Low Suspicion" to "Needs Review" over an
+    unrelated API. With the field empty, a loaded sample named the case by the
+    old 64-character rule, a folder beside the sample's own; with neither,
+    every spec shared one case, `spec_case`.
+
+    A case name counts as typed when it is not what the main window derives
+    from its sample, by `case_name_for` or the old rule (`followed_case_name`
+    makes the same test). A typed name is used as it was before, so putting a
+    spec into a chosen case is still one deliberate step.
+    """
+    import urllib.parse
+
+    from static_triage_engine.run_progress import case_name_for, safe_case_name
+
+    current = (case_field or "").strip()
+    sample = (sample or "").strip()
+    if current:
+        derived: set[str] = set()
+        if sample:
+            stem = Path(sample).stem
+            derived = {case_name_for(stem), stem[:64], safe_case_name(stem[:64])}
+        if current not in derived:
+            return current
+
+    spec = (spec or "").strip()
+    if not spec:
+        return "spec_case"
+    if spec.lower().startswith(("http://", "https://")):
+        stem = Path(urllib.parse.urlparse(spec).path).stem or "downloaded_spec"
+    else:
+        stem = Path(spec).stem
+    return case_name_for(stem)
 
 
 def safe_spec_name(source: Path | None) -> str:
@@ -396,6 +445,31 @@ def _parse_failure_section(result: Mapping[str, Any]) -> str:
         </div>"""
 
 
+def _no_endpoints_section(result: Mapping[str, Any]) -> str:
+    """A parsed document that describes no operation says so first.
+
+    Its spec categories are not collected (agreed 1 Dec), so it bands
+    "Insufficient Coverage"; until then it read "No Weaknesses Found".
+    """
+    if _int(result.get("returncode")) != 0:
+        return ""
+    if _int((result.get("summary") or {}).get("endpoint_count")) != 0:
+        return ""
+    return """
+        <div class="card card-alert">
+            <div class="section-head">
+                <h2>No endpoints were found</h2>
+                <span class="badge sev-med">Nothing reviewed</span>
+            </div>
+            <p class="muted">
+                <b>This document describes no operation, so nothing in it was
+                reviewed.</b> That is not the same as reviewing an API and finding
+                nothing: check that it is the specification you meant, and that
+                its paths are not kept in another file.
+            </p>
+        </div>"""
+
+
 def _coverage_section(result: Mapping[str, Any]) -> str:
     """Parser confidence, named as what it is.
 
@@ -476,6 +550,7 @@ def build_spec_report(result: Mapping[str, Any]) -> str:
 
     body_html = f"""
         {_parse_failure_section(result)}
+        {_no_endpoints_section(result)}
         <div class="tile-grid">
             <div class="tile"><div class="tile-label">Format</div><div class="tile-value" style="font-size:18px;">{_esc(result.get("format") or "-")}</div></div>
             <div class="tile"><div class="tile-label">Spec Type</div><div class="tile-value" style="font-size:18px;">{_esc(result.get("spec_type") or "-")}</div></div>

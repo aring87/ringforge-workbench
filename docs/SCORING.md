@@ -260,6 +260,15 @@ population is worth a report of its own.
 `destructive_admin` → `destructive_admin_surface`. `file_uploads` →
 `unrestricted_upload`. `http_server` → `plaintext_transport`.
 
+**Added 1 Dec, agreed by the user:** `destructive_endpoint_without_declared_auth`,
+weak only. It is for a document that declares a scheme and leaves destructive or
+admin-like operations silent about auth at every level, which
+`unauthenticated_sensitive_endpoint` (nothing declared anywhere) cannot see. A
+destructive admin route already counted by `destructive_admin_surface` is not
+counted again. And a document with no endpoints is now *not collected* for every
+spec category, instead of clean: it reviewed nothing. Measured in HANDOFF, *Pick
+up here — 1 Dec night, Spec Analysis closed*.
+
 ### `api` and `extension`
 
 Not yet examined. They must land on the same contract before the combiner is

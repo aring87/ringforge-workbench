@@ -80,18 +80,24 @@ class AnUnparseableSpecIsNotAFinding(unittest.TestCase):
         self.assertFalse(_named(cats, "unauthenticated_sensitive_endpoint").collected)
 
     def test_an_empty_spec_reaches_no_category(self) -> None:
-        # It ran, and it described nothing. That is coverage, not evidence.
+        # It ran, and it described nothing. Until 1 Dec that counted as
+        # coverage and read "No Weaknesses Found"; it reviewed nothing, so it
+        # is not collected (agreed by the user).
         result, cats = _verdict({})
 
         self.assertEqual(result.categories_present, 0)
         self.assertFalse(_named(cats, "unauthenticated_sensitive_endpoint").present)
+        self.assertEqual(result.verdict, "Insufficient Coverage")
 
     def test_a_spec_with_no_endpoints_cannot_be_unauthenticated(self) -> None:
-        # There is nothing to authenticate.
-        result, _ = _verdict({"returncode": 0, "endpoints": [],
-                              "summary": {"endpoint_count": 0}})
+        # There is nothing to authenticate, and nothing was reviewed: four of
+        # the 300 APIs.guru specs have an empty `paths`.
+        result, cats = _verdict({"returncode": 0, "endpoints": [],
+                                 "summary": {"endpoint_count": 0}})
 
         self.assertEqual(result.categories_present, 0)
+        self.assertTrue(all(not c.collected for c in cats))
+        self.assertEqual(result.verdict, "Insufficient Coverage")
 
 
 class AWellBuiltApiIsNotSuspicious(unittest.TestCase):
@@ -201,6 +207,103 @@ class DestructiveSurfaceIsAboutTheExemption(unittest.TestCase):
         _, cats = _verdict(spec)
 
         self.assertFalse(_named(cats, "destructive_admin_surface").strong)
+
+
+def _silent(path, method="DELETE", admin=False, destructive=True, sensitive=False,
+            source="none"):
+    """An operation as the analyser writes it, with its auth context."""
+    return {
+        "path": path, "method": method,
+        "admin_like_route": admin, "destructive_method": destructive,
+        "sensitive_parameters": ["password"] if sensitive else [],
+        "parameters": [],
+        "auth_required": False, "auth_source": source,
+    }
+
+
+class DestructiveEndpointWithoutDeclaredAuth(unittest.TestCase):
+    """Agreed 1 Dec: *Worth a look, spec: the two views ask different questions*.
+
+    `unauthenticated_sensitive_endpoint` fires only when nothing is declared
+    anywhere, so a spec that declares a scheme and leaves destructive
+    operations silent fired nothing. Petstore read "No Weaknesses Found" with
+    three of them. Measured over the 300 APIs.guru specs before it was made.
+    """
+
+    NAME = "destructive_endpoint_without_declared_auth"
+
+    def test_a_silent_destructive_operation_under_a_declared_scheme_is_a_category(self) -> None:
+        spec = _authenticated_spec()
+        spec["endpoints"] = [_endpoint(), _silent("/v1/orders/{id}")]
+        result, cats = _verdict(spec)
+
+        self.assertTrue(_named(cats, self.NAME).present)
+        self.assertEqual(result.verdict, "Needs Review")
+
+    def test_it_is_never_emphatic(self) -> None:
+        spec = _authenticated_spec()
+        spec["endpoints"] = [_silent(f"/v1/things/{i}") for i in range(20)]
+        _, cats = _verdict(spec)
+
+        self.assertFalse(_named(cats, self.NAME).strong)
+
+    def test_an_operation_marked_public_is_the_document_saying_so(self) -> None:
+        spec = _authenticated_spec()
+        spec["endpoints"] = [_silent("/v1/orders/{id}", source="explicit_none")]
+        _, cats = _verdict(spec)
+
+        self.assertFalse(_named(cats, self.NAME).present)
+
+    def test_a_login_operation_does_not_count(self) -> None:
+        # A password parameter is sensitive, and login is unauthenticated by
+        # design. Counting sensitive parameters (B1) took in Petstore's
+        # GET /user/login.
+        spec = _authenticated_spec()
+        spec["endpoints"] = [_silent("/user/login", method="GET", destructive=False,
+                                     sensitive=True)]
+        _, cats = _verdict(spec)
+
+        self.assertFalse(_named(cats, self.NAME).present)
+
+    def test_one_destructive_admin_route_does_not_corroborate_itself(self) -> None:
+        # Already `destructive_admin_surface`. Counting it here too would be
+        # two categories agreeing about one endpoint.
+        spec = _authenticated_spec()
+        spec["endpoints"] = [_silent("/v1/admin/users/{id}", admin=True)]
+        result, cats = _verdict(spec)
+
+        self.assertTrue(_named(cats, "destructive_admin_surface").present)
+        self.assertFalse(_named(cats, self.NAME).present)
+        self.assertEqual(result.categories_present, 1)
+
+    def test_nothing_declared_anywhere_is_the_other_category(self) -> None:
+        spec = _authenticated_spec()
+        spec.update(auth_summary=[], security_schemes=[],
+                    summary={"endpoint_count": 1, "auth_scheme_count": 0},
+                    endpoints=[_silent("/v1/orders/{id}")])
+        _, cats = _verdict(spec)
+
+        self.assertTrue(_named(cats, "unauthenticated_sensitive_endpoint").present)
+        self.assertFalse(_named(cats, self.NAME).present)
+
+    def test_petstore_names_its_three_destructive_operations(self) -> None:
+        import tempfile
+        from pathlib import Path
+
+        from static_triage_engine.api_spec_analysis import analyze_api_spec
+
+        petstore = Path(__file__).resolve().parents[2] / "test_specs" / "petstore3_openapi.json"
+        result = analyze_api_spec(petstore, tempfile.mkdtemp())
+        outcome, cats = _verdict(result)
+
+        category = _named(cats, self.NAME)
+        self.assertTrue(category.present)
+        self.assertIn("3 destructive or admin-like", category.detail)
+        for operation in ("DELETE /store/order/{orderId}", "DELETE /user/{username}",
+                          "PUT /user/{username}"):
+            self.assertIn(operation, category.reason)
+        self.assertNotIn("/user/login", category.reason)
+        self.assertEqual(outcome.verdict, "Needs Review")
 
 
 class PlaintextTransport(unittest.TestCase):

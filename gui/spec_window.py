@@ -27,6 +27,7 @@ from static_triage_engine.api_spec_analysis import analyze_api_spec as engine_an
 from static_triage_engine.spec_report import (
     WINDOW_TILES,
     build_spec_report,
+    spec_case_name,
     window_view,
     write_spec_outputs,
 )
@@ -88,27 +89,23 @@ class SpecAnalysisWindow(tk.Toplevel):
     # CASE HELPERS
     # -------------------------------------------------------------------------
 
-    def _current_case_name(self) -> str:
-        case_name = self.app.case_var.get().strip() if hasattr(self.app, "case_var") else ""
-        if case_name:
-            return case_name
+    def _current_case_name(self, spec: Optional[str] = None) -> str:
+        """`spec_report.spec_case_name`: after the spec, unless a case was typed."""
+        case_field = self.app.case_var.get() if hasattr(self.app, "case_var") else ""
+        sample = self.app.sample_var.get() if hasattr(self.app, "sample_var") else ""
+        spec = self.spec_path_var.get() if spec is None else str(spec)
+        return spec_case_name(case_field, sample, spec)
 
-        sample = self.app.sample_var.get().strip() if hasattr(self.app, "sample_var") else ""
-        if sample:
-            return Path(sample).stem[:64]
-
-        return "spec_case"
-
-    def _case_dir(self) -> Path:
+    def _case_dir(self, spec: Optional[str] = None) -> Path:
         """Where this window's case is, without creating anything."""
         case_root = (
             Path(self.app.case_root_var.get().strip())
             if hasattr(self.app, "case_root_var") and self.app.case_root_var.get().strip()
             else (app_root() / "cases")
         )
-        return case_root / self._current_case_name()
+        return case_root / self._current_case_name(spec)
 
-    def _ensure_spec_dir(self) -> Path:
+    def _ensure_spec_dir(self, spec: Optional[str] = None) -> Path:
         """The case's `spec_analysis` folder, created.
 
         Called only once there is something to write. It used to run first,
@@ -117,7 +114,7 @@ class SpecAnalysisWindow(tk.Toplevel):
         each left an empty case folder behind -- which `combine_case` then
         read as a malware case with nothing collected.
         """
-        spec_dir = self._case_dir() / "spec_analysis"
+        spec_dir = self._case_dir(spec) / "spec_analysis"
         spec_dir.mkdir(parents=True, exist_ok=True)
         self.last_spec_dir = spec_dir
         return spec_dir
@@ -597,7 +594,9 @@ class SpecAnalysisWindow(tk.Toplevel):
                 self.status_var.set(status)
                 return
 
-            spec_dir = self._ensure_spec_dir()
+            # Named after what was typed into the field -- the URL's file name
+            # for a download -- unless the main window's case was typed.
+            spec_dir = self._ensure_spec_dir(raw_input)
             if scratch is not None:
                 # Kept in the case, and the URL is kept with the result: the
                 # field used to be overwritten with the local copy and the
@@ -625,7 +624,8 @@ class SpecAnalysisWindow(tk.Toplevel):
             self._show(view)
             self._save_report_files(result)
             self.app.case_dir_detected = spec_dir.parent
-            self.status_var.set(view["status"])
+            # Which case it went into, now that it is not the main window's.
+            self.status_var.set(f"{view['status']} -- case {spec_dir.parent.name}")
 
             if result.get("returncode") != 0:
                 messagebox.showerror(

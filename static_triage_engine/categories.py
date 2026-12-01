@@ -705,6 +705,12 @@ def spec_categories(
 
     # **A spec with no endpoints cannot be unauthenticated.** There is nothing
     # to authenticate. Gating on this is what stops an empty document scoring.
+    #
+    # **And nothing in it was reviewed, so it is not collected either** (agreed
+    # by the user, 1 Dec). It used to count as reviewed and clean: four real
+    # APIs.guru specs whose `paths` is empty, a `package.json` and `{}` all
+    # read "No Weaknesses Found" with coverage complete. A document that
+    # describes no operation says nothing about an API's posture.
     described = ran and endpoint_count > 0
 
     # **`no_auth_detected` is gone from this condition, and it was never in
@@ -741,6 +747,29 @@ def spec_categories(
         if ep.get("destructive_method") and not ep.get("auth_required", True)
     ]
 
+    # **Silence, where the document declares a scheme** (agreed by the user, 1
+    # Dec: *Worth a look, spec: the two views ask different questions*). The
+    # category above it fires only when nothing is declared anywhere, so a
+    # spec that declares a scheme and leaves destructive operations without
+    # any fired nothing: Petstore read "No Weaknesses Found" with three such
+    # operations.
+    #
+    # *Silent* is `auth_source == "none"`: no security at operation, path or
+    # document level. An operation marked public with `security: []` is the
+    # document saying so, and is left to `destructive_admin_surface`. Only
+    # admin-like routes and destructive methods count. A sensitive-looking
+    # parameter does not: that included `password` on login operations,
+    # which are unauthenticated by design. And a destructive admin route that
+    # `destructive_admin_surface` already counts is not counted again, or one
+    # endpoint would corroborate itself.
+    silent_destructive = [] if (no_auth or not described) else [
+        ep for ep in endpoints
+        if isinstance(ep, dict)
+        and ep.get("auth_source") == "none" and not ep.get("auth_required", True)
+        and (ep.get("admin_like_route") or ep.get("destructive_method"))
+        and not (ep.get("admin_like_route") and ep.get("destructive_method"))
+    ]
+
     uploads = [
         ep for ep in endpoints
         if isinstance(ep, dict) and any(
@@ -763,7 +792,7 @@ def spec_categories(
         Category(
             name="unauthenticated_sensitive_endpoint",
             module="spec",
-            collected=ran,
+            collected=described,
             present=no_auth,
             # **The strong form is the admin case, not a separate claim.** An
             # API with no auth may be a legitimate public read-only service. An
@@ -796,7 +825,7 @@ def spec_categories(
         Category(
             name="destructive_admin_surface",
             module="spec",
-            collected=ran,
+            collected=described,
             present=bool(exempt_destructive_admin),
             # Never strong. A route can be exempt from the declared scheme for
             # legitimate reasons -- a health check, an internal callback -- and
@@ -815,9 +844,31 @@ def spec_categories(
             ) if exempt_destructive_admin else "",
         ),
         Category(
+            name="destructive_endpoint_without_declared_auth",
+            module="spec",
+            collected=described,
+            present=bool(silent_destructive),
+            # Never strong. The document is the subject: an authenticated
+            # product can publish a spec that omits its scheme on some
+            # operations (Atlassian's JIRA spec does on 5 of 487 operations).
+            strong=False,
+            detail=(f"{len(silent_destructive)} destructive or admin-like "
+                    f"operation(s) with no declared auth")
+            if silent_destructive else "",
+            reason=(
+                f"The specification declares authentication, and "
+                f"{len(silent_destructive)} destructive or administrative "
+                f"operation(s) declare none at any level ("
+                + ", ".join(f"{e.get('method', '?')} {e.get('path', '?')}"
+                            for e in silent_destructive[:3])
+                + "). Whether the service authenticates them anyway is the "
+                  "thing to check; the document does not say."
+            ) if silent_destructive else "",
+        ),
+        Category(
             name="unrestricted_upload",
             module="spec",
-            collected=ran,
+            collected=described,
             present=bool(uploads),
             # Also never strong on its own -- accepting files is a feature.
             strong=False,
@@ -830,7 +881,7 @@ def spec_categories(
         Category(
             name="plaintext_transport",
             module="spec",
-            collected=ran,
+            collected=described,
             present=bool(plaintext),
             strong=False,
             detail=", ".join(str(s) for s in plaintext[:3]) if plaintext else "",
