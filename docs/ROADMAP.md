@@ -283,8 +283,8 @@ One module at a time, each closed in HANDOFF before the next starts:
         * 53 benign installers over 100 MB now say coverage incomplete,
           34 of them instead of "No Indicators Found".
       * HANDOFF, *Pick up here — 1 Dec, Static Analysis closed*.
-- [ ] Dynamic Analysis. **1 Dec: the window is done; one safety decision
-      waits.**
+- [ ] Dynamic Analysis. **1 Dec: the window and containment are done;
+      three proposals wait.**
       * **Used, not read:** the real window's methods driven over all 799
         real dynamic runs, before (`954eb2e`) and after, beside each run's
         own record; its Run path on this workstation with execution
@@ -296,15 +296,18 @@ One module at a time, each closed in HANDOFF before the next starts:
         logic is in `dynamic_analysis/run_progress.py`.
       * **The pairing item is not a defect:** the two finders are never used
         together.
-      * **Waiting on a decision:** containment refuses only `uncontained`,
-        and a physical workstation reads `warning` or `ok`. Proposed: refuse
-        on physical hardware and on `warning`; neither refuses any of the 799
-        bench runs.
-      * **Also found:** the two windows put a long-named sample's halves in
-        different case folders; three coverage gaps in the dynamic scorer
-        (38 samples never ran, 19 runs with no Procmon, 39 with no Autoruns
-        baseline, all counted as collected).
-      * HANDOFF, *Pick up here — 1 Dec, Dynamic Analysis started*.
+      * **Containment, agreed by the user:** both gates refused only
+        `uncontained`, and a physical workstation reads `warning` or `ok`, so
+        the Run path handed a sample over for execution here. One rule now,
+        `containment.detonation_refusal`, refuses physical hardware and
+        `warning` too. It refuses none of the 799 bench runs; used here, the
+        window stops at the gate and `ringforge detonate` exits 4. The next
+        guest smoke run must show `bench_profile.looks_like_vm: true`.
+      * **Proposed, waiting:** the two windows put a long-named sample's
+        halves in different case folders; three coverage gaps in the dynamic
+        scorer (38 samples never ran, 19 runs with no Procmon, 39 with no
+        Autoruns baseline, all counted as collected).
+      * HANDOFF, *Pick up here — 1 Dec, Dynamic Analysis*.
 - [ ] Spec Analysis, including its two views that disagree: a product
       decision to make, not a bug
 - [ ] Browser Extension

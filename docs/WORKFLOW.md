@@ -242,6 +242,14 @@ gateway is refused before the sample launches, both by the GUI and by the
 orchestrator. Setting `allow_uncontained` in the run config overrides it, and
 that is deliberately not a checkbox.
 
+**Since 1 Dec the same gate also refuses a physical machine and a `warning`.**
+The route test above is written for the guest, so on a workstation a route
+through an ordinary router reads as contained; `bench_profile` decides the
+machine is not an analysis VM and the run is refused with exit 4 from
+`ringforge detonate`. A `warning` -- a second adapter with a default route, or
+an IPv6 default route -- is refused too. Both gates use one rule,
+`dynamic_analysis/containment.py`.
+
 It used to be advice only. A deliberate test detonation with the guest armed
 produced no prompt, no dialog and no abort — the run emitted one line into the
 Output pane and carried on. Worse, `network_isolation.level` reported `ok`,
@@ -360,9 +368,10 @@ for the same reason.
 
 **Read `network_isolation.level` first, every time.** `ok` now means contained
 — it used to mean "exactly one default route exists", which is not the same
-thing and let an armed guest report a clean line. `uncontained` blocks the run
-outright; `warning` means the run went ahead with something worth knowing about,
-such as two adapters or an IPv6 default route.
+thing and let an armed guest report a clean line. `uncontained` and `warning`
+(two adapters, or an IPv6 default route) both block the run outright, so a
+finished run reads `ok`. `bench_profile` beside it says what kind of machine
+the run was on; on the guest it reads `looks_like_vm: true`.
 
 Each entry in `network_isolation.egress` carries a `reaches` field: `contained`,
 `internet`, or `unexpected`. That is the one to look at when the level is not

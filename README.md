@@ -1480,6 +1480,11 @@ a red `NOT CONTAINED` line at rest, and the report carries a containment
 warning that caveats the network indicators. IPv6 default routes are detected
 separately, since they bypass an IPv4-only redirect.
 
+A detonation is refused, not warned about, when the guest is armed, when a
+second path out or an IPv6 route exists, and when the machine looks like
+physical hardware rather than an analysis VM -- the route test is written for
+the guest, and on a workstation an ordinary router's route reads as contained.
+
 ### Scoring and Reporting Honesty
 
 - **The verdict comes from corroboration, not from the total.** A run produces

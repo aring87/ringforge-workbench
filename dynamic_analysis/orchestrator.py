@@ -19,6 +19,8 @@ from verdict import (
     band,
 )
 
+from dynamic_analysis.bench_profile import bench_profile
+from dynamic_analysis.containment import detonation_refusal
 from dynamic_analysis.dll_launch import plan_dll_launch
 from dynamic_analysis.diff_services import diff_services
 from dynamic_analysis.diff_tasks import diff_scheduled_tasks
@@ -2431,20 +2433,30 @@ def run_dynamic_analysis(
     # detonation run while armed produced no prompt, no dialog and no abort --
     # exactly the silent failure the warning text describes.
     #
+    # **And until 1 Dec it refused `uncontained` only**, which the route test
+    # above never answers on a physical workstation: there it reads `ok` or,
+    # with an IPv6 route, `warning`. `containment.detonation_refusal` is the
+    # rule the window applies too: physical hardware and `warning` are refused
+    # as well. See that module for the measurement.
+    #
     # Deliberately raised before any telemetry starts, so there is nothing to
     # tear down and nothing half-collected to interpret.
-    if isolation.get("level") == "uncontained" and not allow_uncontained:
+    machine = bench_profile()
+    if machine.get("looks_like_vm") is None:
+        _emit(status_cb, f"Bench profile: could not tell whether this is an "
+                         f"analysis VM ({machine.get('note', '')}).")
+    refusal = detonation_refusal(isolation, machine)
+    if refusal and not allow_uncontained:
         raise ContainmentError(
-            f"{isolation.get('note', 'The guest is not contained.')} "
-            "Refusing to launch the sample. Set allow_uncontained in the run "
-            "config if you intend to detonate with a live network path."
+            f"{refusal} Refusing to launch the sample. Set allow_uncontained "
+            "in the run config if you intend to detonate anyway."
         )
-    if isolation.get("level") == "uncontained" and allow_uncontained:
+    if refusal and allow_uncontained:
         _emit(
             status_cb,
             "PROCEEDING UNCONTAINED because allow_uncontained was set. The "
             "sample can reach real infrastructure, and every network finding "
-            "below describes live traffic.",
+            f"below describes live traffic. ({refusal})",
         )
 
     sysmon_summary: dict[str, Any] = {}
@@ -3814,6 +3826,10 @@ def run_dynamic_analysis(
         "sysmon_collection": sysmon_status_result,
         "sysmon_summary": sysmon_summary,
         "network_isolation": isolation,
+        # What the containment gate saw of the machine itself, so a run
+        # records why it was allowed: the guest should read `looks_like_vm:
+        # true`, and a run that does not is the first thing to look at.
+        "bench_profile": machine,
         "pcap_enabled": pcap_enabled,
         "pcap_preflight": pcap_preflight,
         "pcap_capture": pcap_stop_result,

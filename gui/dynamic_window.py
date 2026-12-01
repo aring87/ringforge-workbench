@@ -39,6 +39,7 @@ from dynamic_analysis.preflight import (
 )
 from dynamic_analysis.procmon_config import DEFAULT_PROCMON_CONFIG_NAME
 from dynamic_analysis import run_progress as rp
+from dynamic_analysis.containment import detonation_refusal
 from dynamic_analysis.run_config import build_config
 from static_triage_engine.combine_case import combine_case
 from ringforge.resources import app_root, asset, procmon_configs_dir
@@ -1514,16 +1515,40 @@ class DynamicAnalysisWindow(tk.Toplevel):
         except Exception:
             pass
 
+    def _machine_profile(self) -> dict:
+        """`bench_profile()`, read once: what kind of machine this is does not
+        change while the window is open."""
+        profile = getattr(self, "_bench_profile", None)
+        if profile is None:
+            try:
+                from dynamic_analysis.bench_profile import bench_profile
+
+                profile = bench_profile()
+            except Exception as error:
+                profile = {"looks_like_vm": None, "evidence": [], "note": str(error)}
+            self._bench_profile = profile
+        return profile
+
     def _render_isolation_label(self):
         self._render_armed_banner()
 
         # Containment is a separate, louder line: a second adapter lets a
         # sample bypass the simulated internet and reach real infrastructure.
+        # Every state the Run button refuses says "WILL NOT DETONATE", so the
+        # line and the gate agree.
         try:
             level = self._isolation.get("level")
+            physical = self._machine_profile().get("looks_like_vm") is False
             if level == "uncontained":
                 self.isolation_label.configure(
                     text=f"ARMED - WILL NOT DETONATE: {self._isolation.get('note', '')}",
+                    foreground=T.DANGER,
+                )
+            elif physical:
+                self.isolation_label.configure(
+                    text="PHYSICAL HARDWARE - WILL NOT DETONATE: this machine is "
+                         "not an analysis VM, so its network cannot be judged "
+                         "contained. Run samples in the guest.",
                     foreground=T.DANGER,
                 )
             elif level == "warning":
@@ -1536,7 +1561,7 @@ class DynamicAnalysisWindow(tk.Toplevel):
                     # to remove adapters they do not have is worse than silence.
                     detail = self._isolation.get("note", "traffic can leave this machine")
                 self.isolation_label.configure(
-                    text=f"NOT CONTAINED: {detail}",
+                    text=f"NOT CONTAINED - WILL NOT DETONATE: {detail}",
                     foreground=T.DANGER,
                 )
             elif self._isolation.get("isolated"):
@@ -2079,14 +2104,21 @@ class DynamicAnalysisWindow(tk.Toplevel):
         # window opened. A guest armed since then showed its pre-arm state,
         # which is how a sample got detonated with a live network path and
         # nothing said so.
+        #
+        # **The orchestrator's rule, not a second one.** This refused only
+        # `uncontained`, which a physical workstation never reads: on 1 Dec
+        # this window, on the analyst's own internet-connected machine, handed
+        # a sample to `run_dynamic_analysis` after two "Continue anyway?"
+        # dialogs that never mentioned containment.
         self._refresh_isolation()
-        if self._isolation.get("level") == "uncontained":
+        refusal = detonation_refusal(self._isolation, self._machine_profile())
+        if refusal:
+            armed = self._isolation.get("level") == "uncontained"
             messagebox.showerror(
                 "Not contained",
-                f"{self._isolation.get('note', '')}\n\n"
-                "The run has not been started. Disarm the guest with\n"
-                "    .\\scripts\\vm_net.ps1 -Disarm\n"
-                "and try again.",
+                f"{refusal}\n\nThe run has not been started."
+                + ("\n\nDisarm the guest with\n    .\\scripts\\vm_net.ps1 -Disarm\n"
+                   "and try again." if armed else ""),
             )
             self._set_step("Pre-checks", 100, "blocked")
             self.status_var.set("Idle")
