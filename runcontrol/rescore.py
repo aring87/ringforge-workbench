@@ -264,6 +264,10 @@ def rescore_one(summary_path: Path, run_directory: Path, *,
             crash_summary=part("crash_summary"),
             pe_carve_summary=part("pe_carve_summary"),
             module_integrity_summary=part("module_integrity_summary"),
+            # The run's own record: whether the sample ran, whether Procmon
+            # and Autoruns could see. Stored under the keys the live run
+            # passes, so both read the same facts. See `run_record_gaps`.
+            run_record=document,
         )
     except Exception as error:                        # noqa: BLE001
         result.error = f"the scorer raised: {type(error).__name__}: {error}"

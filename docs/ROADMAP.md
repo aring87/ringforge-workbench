@@ -283,8 +283,7 @@ One module at a time, each closed in HANDOFF before the next starts:
         * 53 benign installers over 100 MB now say coverage incomplete,
           34 of them instead of "No Indicators Found".
       * HANDOFF, *Pick up here — 1 Dec, Static Analysis closed*.
-- [ ] Dynamic Analysis. **1 Dec: the window, containment and the case-folder
-      rule are done; the three coverage gaps wait.**
+- [x] Dynamic Analysis. **1 Dec: closed.**
       * **Used, not read:** the real window's methods driven over all 799
         real dynamic runs, before (`954eb2e`) and after, beside each run's
         own record; its Run path on this workstation with execution
@@ -308,10 +307,21 @@ One module at a time, each closed in HANDOFF before the next starts:
         now, `case_name_for` (first 15 + last 8 over 24 characters: no
         collision among the 1,618, every real path under 260), and the
         Dynamic window uses the static half's folder.
-      * **Proposed, waiting:** three coverage gaps in the dynamic scorer (38
-        samples never ran, 19 runs with no Procmon, 39 with no Autoruns
-        baseline, all counted as collected).
-      * HANDOFF, *Pick up here — 1 Dec, Dynamic Analysis*.
+      * **Fixed in the verdict, agreed by the user:** 38 samples that never
+        ran, 19 runs whose Procmon never started and 39 whose Autoruns
+        baseline failed counted as looked-at.
+        * The scorer reads the run's own record now, live and in
+          `runcontrol.rescore`.
+        * Measured over all 799 runs: 62 dynamic verdicts change, all
+          inside the gaps, and no case band moves. 35 case wordings go from
+          "Low Suspicion" to "No Findings, Coverage Incomplete". The
+          held-out numbers stand.
+        * The stored sweeps are not rescored with it; that is the user's
+          call.
+      * **Left:** the window is taller than a 1440-px screen (the same on
+        `954eb2e`). `crashhelper_e66cae5f` still reads Elevated Attention,
+        from a task-snapshot artifact its record is too old to show.
+      * HANDOFF, *Pick up here — 1 Dec, Dynamic Analysis closed*.
 - [ ] Spec Analysis, including its two views that disagree: a product
       decision to make, not a bug
 - [ ] Browser Extension

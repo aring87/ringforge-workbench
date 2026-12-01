@@ -9,7 +9,7 @@ import time
 import threading
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Mapping, Optional
 
 from verdict import (
     CATEGORY_POINTS,
@@ -104,6 +104,13 @@ from dynamic_analysis.deferred_stage import (
     describe_for_status,
 )
 from dynamic_analysis.procmon_config import describe_procmon_filter
+from dynamic_analysis.run_progress import (
+    _check,
+    _flag,
+    did_not_load,
+    exit_code_of,
+    exit_code_text,
+)
 from dynamic_analysis.ntdll_unhooking import (
     collect_ntdll_unhooking,
     empty_ntdll_unhooking,
@@ -1187,6 +1194,81 @@ CATEGORY_SOURCES: dict[str, tuple[str, ...]] = {
     "scripted_execution": ("powershell_summary",),
 }
 
+#: Sources a category cannot be called looked-at without, even when another of
+#: its sources ran.
+#:
+#: **Autoruns is the only collector that sees every autostart location.** It
+#: runs with `-a *`: the Run keys, the startup folders, Winlogon, image
+#: hijacks, WMI, and the services and scheduled tasks as well. The task and
+#: service diffs each see one location. So a run whose Autoruns baseline failed
+#: never looked at the Run keys or the startup folders, and "any source ran"
+#: still read `persistence_installed` as collected because the other two had:
+#: 39 of the 799 real runs (1 Dec), every one `autorunsc timed out after 180
+#: seconds`. The converse holds: with Autoruns working, a dark task or service
+#: diff loses detail, not the category.
+CATEGORY_REQUIRES: dict[str, tuple[str, ...]] = {
+    "persistence_installed": ("autoruns_diff_summary",),
+}
+
+
+def run_record_gaps(record: Mapping[str, Any] | None) -> tuple[str, dict[str, str]]:
+    """What the run's own record says was never watched.
+
+    Returns why the sample's code never ran ("" when it ran, or when the
+    record cannot say), and a reason for each scored summary the record says
+    measured nothing, whatever the summary itself carries.
+
+    **Read from the run summary's own keys** -- `exit_code`, `procmon_enabled`,
+    `capture_quality`, `autoruns_enabled` and the two Autoruns statuses. The
+    orchestrator passes them live and `runcontrol.rescore` passes the stored
+    summary, so an old run rescored gets the answer the live run would. A key
+    the record lacks is not a gap: older summaries lack some.
+
+    Found 1 Dec over the 799 real runs, each scored as a full look before:
+    * **The sample never ran**, 38 runs: 26 exited 0xC0000135 (a DLL not
+      found), 12 0x80131700 (the .NET runtime would not load). A detonation in
+      which the sample's code never ran watched nothing of it, so nothing
+      about it is collected.
+    * **Procmon never started**, 19 runs. Dropped files are read only from
+      Procmon's file writes. Sysmon resolves the sample's tree itself, and the
+      capture and the diverter see the network whoever connects, so nothing
+      else goes dark with it.
+    * **An Autoruns snapshot failed**, 39 runs. The orchestrator already marks
+      that diff unavailable; this also covers Autoruns switched off, which
+      left the diff an empty dict that read as collected.
+    """
+    if not isinstance(record, Mapping):
+        return "", {}
+
+    did_not_run = ""
+    if did_not_load(record):
+        did_not_run = (f"the sample did not run: it exited "
+                       f"{exit_code_text(exit_code_of(record))}, so nothing it "
+                       f"does was watched")
+
+    dark: dict[str, str] = {}
+    if _flag(record.get("procmon_enabled")) is False:
+        dark["dropped_files_summary"] = (
+            "Procmon was switched off, and dropped files are read from its file writes")
+    elif _check(record, "procmon_events_parsed") is False:
+        why = ("Procmon did not start" if _check(record, "procmon_started") is False
+               else "Procmon recorded no events")
+        dark["dropped_files_summary"] = (
+            f"{why}, and dropped files are read from its file writes")
+
+    if _flag(record.get("autoruns_enabled")) is False:
+        dark["autoruns_diff_summary"] = "Autoruns was switched off for this run"
+    else:
+        for side in ("before", "after"):
+            status = record.get(f"autoruns_{side}_status")
+            if isinstance(status, Mapping) and _flag(status.get("success")) is False:
+                dark["autoruns_diff_summary"] = (
+                    f"the Autoruns {side} snapshot failed "
+                    f"({status.get('error') or 'no error recorded'})")
+                break
+
+    return did_not_run, dark
+
 #: Distinct memory-only rules that make the packed-payload category strong.
 #:
 #: One rule is the memory canary: a single marker string, built at runtime, and
@@ -1825,14 +1907,33 @@ def calculate_dynamic_score(
     crash_summary: dict[str, Any] | None = None,
     pe_carve_summary: dict[str, Any] | None = None,
     module_integrity_summary: dict[str, Any] | None = None,
+    run_record: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
+    """The run's verdict, from its evidence and from what it was able to watch.
+
+    `run_record` is the run summary's own keys, or a dict of the same keys: see
+    `run_record_gaps`. Without it, nothing is read as unwatched beyond what the
+    summaries themselves say, which is how every caller before 1 Dec scored.
+    """
+    # **What the run's record says measured nothing is dropped before anything
+    # is counted**, as the live run already drops a diff against a failed
+    # snapshot: it is not evidence, and the coverage check below must see it
+    # unavailable too. Reassigned, not shadowed, for that reason.
+    did_not_run, dark = run_record_gaps(run_record)
+
+    def _unless_dark(name: str, summary: Any) -> Any:
+        if name in dark and (not isinstance(summary, dict) or summary.get("available", True)):
+            return {"available": False, "reason": dark[name], "counts": {}}
+        return summary
+
+    dropped_files_summary = _unless_dark("dropped_files_summary", dropped_files_summary)
+    autoruns_diff_summary = _unless_dark("autoruns_diff_summary",
+                                         trusted_autoruns_diff(autoruns_diff_summary))
+
     counts = findings_summary.get("counts", {}) if isinstance(findings_summary, dict) else {}
     task_counts = task_diff_summary.get("counts", {}) if isinstance(task_diff_summary, dict) else {}
     service_counts = service_diff_summary.get("counts", {}) if isinstance(service_diff_summary, dict) else {}
     dropped = dropped_files_summary if isinstance(dropped_files_summary, dict) else {}
-    # Reassigned, not shadowed: the coverage check below reads this same name,
-    # so an unmeasured diff must reach it as unavailable too.
-    autoruns_diff_summary = trusted_autoruns_diff(autoruns_diff_summary)
     autoruns_counts = (
         autoruns_diff_summary.get("counts", {})
         if isinstance(autoruns_diff_summary, dict)
@@ -2047,12 +2148,32 @@ def calculate_dynamic_score(
         "fakenet_summary": fakenet_summary,
         "powershell_summary": powershell_summary,
     }
+    # The run's record has already darkened what it says measured nothing (top
+    # of this function); `CATEGORY_REQUIRES` and a sample that never ran are
+    # applied here. See `run_record_gaps`.
+    def _dark(name: str) -> str | None:
+        source = summaries.get(name) or {}
+        if source.get("available", True):
+            return None
+        return str(source.get("reason") or source.get("note") or f"{name} was not collected")
+
+    uncollected_reasons: dict[str, str] = {}
     for entry in categories:
         feeds = CATEGORY_SOURCES.get(entry["name"], ())
-        entry["collected"] = (
-            True if not feeds
-            else any((summaries.get(name) or {}).get("available", True)
-                     for name in feeds))
+        missing = [why for why in map(_dark, CATEGORY_REQUIRES.get(entry["name"], ())) if why]
+        if did_not_run:
+            why = did_not_run
+        elif missing:
+            why = missing[0]
+        elif feeds and all(_dark(name) for name in feeds):
+            why = "; ".join(dict.fromkeys(_dark(name) for name in feeds))
+        else:
+            why = ""
+        # **What fired stays collected.** A category the run saw is evidence
+        # whatever else was dark, and `Category` refuses present-but-uncollected.
+        entry["collected"] = entry["present"] or not why
+        if not entry["collected"]:
+            uncollected_reasons[entry["name"]] = why
 
     # --- Verdict: corroboration, not volume --------------------------------
     #
@@ -2083,6 +2204,11 @@ def calculate_dynamic_score(
 
     present = [c for c in categories if c["present"]]
     strong = [c for c in present if c["strong"]]
+
+    # Why each unknown category is unknown, in the record beside the list.
+    # Only when there is one, so a rescore of a run with nothing dark writes
+    # back exactly what it read.
+    coverage = {"uncollected_reasons": uncollected_reasons} if uncollected_reasons else {}
 
     score = banded.score
     severity = banded.severity
@@ -2131,6 +2257,7 @@ def calculate_dynamic_score(
         },
         "coverage_complete": banded.coverage_complete,
         "uncollected_categories": list(banded.unknown_names),
+        **coverage,
         # What was attributed to the sample versus what the host did anyway.
         # Kept because a scorer that quietly reads host-wide telemetry is
         # indistinguishable from one that does not, until a sample proves it.
@@ -3734,6 +3861,16 @@ def run_dynamic_analysis(
         crash_summary=crash_summary,
         pe_carve_summary=pe_carve_summary,
         module_integrity_summary=module_integrity_summary,
+        # The same keys, with the same values, as the summary below stores, so
+        # `runcontrol.rescore` hands the scorer these facts from the stored file.
+        run_record={
+            "exit_code": exit_code,
+            "procmon_enabled": procmon_enabled,
+            "capture_quality": capture_quality,
+            "autoruns_enabled": autoruns_enabled,
+            "autoruns_before_status": autoruns_before_status,
+            "autoruns_after_status": autoruns_after_status,
+        },
     )
 
     if cancelled:
