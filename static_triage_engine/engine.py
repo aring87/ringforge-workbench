@@ -975,8 +975,14 @@ def run_case(
         res.setdefault("duration_sec", dur)
         rc = int(res.get("returncode", 0) or 0)
         if rc == 0 or res.get("skipped") is True:
-            emit(on_event, "done", step_name, {"returncode": rc, "skipped": bool(res.get("skipped", False))})
-            log_line(case_dir, f"STEP_DONE {step_name} rc={rc} dur={dur}")
+            skipped = res.get("skipped") is True
+            emit(on_event, "done", step_name, {"returncode": rc, "skipped": skipped})
+            # **`skipped` on the line.** A step skipped -- capa over its size
+            # limit, PE metadata without pefile -- logged a `STEP_DONE` the
+            # same as one that ran, and the window showed it as a finished
+            # scan. `run_progress.log_step_update` reads the token.
+            log_line(case_dir, f"STEP_DONE {step_name} rc={rc} dur={dur}"
+                               + (" skipped" if skipped else ""))
         else:
             emit(on_event, "error", step_name, {"returncode": rc, "stderr": res.get("stderr", "")})
             log_line(case_dir, f"STEP_FAIL {step_name} rc={rc} dur={dur} err={str(res.get('stderr', ''))[:200]}")
@@ -1021,6 +1027,7 @@ def run_case(
         }
     else:
         summary["payload_extraction"] = {"attempted": False, "success": False, "notes": "disabled"}
+        log_line(case_dir, "STEP_DONE extract rc=0 dur=0 skipped")
 
     runlog["pe_meta"] = _run_step("pe_meta", lambda: step_pe_metadata(sample_case, case_dir))
     runlog["dotnet_meta"] = _run_step(
@@ -1036,12 +1043,14 @@ def run_case(
         # of them, so skipping changes no verdict.
         runlog["lief_meta"] = {"returncode": 0, "skipped": True,
                                "duration_sec": 0.0, "stdout": "", "stderr": ""}
+        log_line(case_dir, "STEP_DONE lief_meta rc=0 dur=0 skipped")
     else:
         runlog["lief_meta"] = _run_step("lief_meta", lambda: step_lief_metadata(sample_case, case_dir))
     runlog["file"] = _run_step("file", lambda: step_file(sample_case, case_dir))
 
     if skip_strings:
         runlog["strings"] = {"returncode": 0, "skipped": True, "output_file": None, "stdout": "", "stderr": ""}
+        log_line(case_dir, "STEP_DONE strings rc=0 dur=0 skipped")
     else:
         runlog["strings"] = _run_step("strings", lambda: step_strings(sample_case, case_dir, lite=strings_lite))
 

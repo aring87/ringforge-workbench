@@ -3,7 +3,6 @@ from __future__ import annotations
 import json
 import os
 import queue
-import re
 import subprocess
 import sys
 import threading
@@ -13,6 +12,26 @@ from typing import Any, Dict, List, Optional
 
 from ringforge.resources import app_root
 from static_triage_engine.proc import no_window
+
+# The step rows, the engine-output patterns and the capa folder checks live
+# beside the engine's output in `static_triage_engine.run_progress` now, where
+# they have tests. These names are re-exported for the modules that import
+# them from here.
+from static_triage_engine.run_progress import (  # noqa: F401
+    CASE_DIR_RE,
+    CASE_LINE_RE,
+    REPORT_STDOUT_MDHTML_RE,
+    REPORT_STDOUT_PDF_RE,
+    STEP_DISPLAY_ORDER,
+    STEP_DONE_RE,
+    STEP_FAIL_RE,
+    STEP_LABELS,
+    STEP_NAME_MAP,
+    STEP_START_RE,
+    looks_like_rules_dir,
+    looks_like_sigs_dir,
+    normalize_rules_dir,
+)
 
 
 ROOT = app_root()
@@ -25,87 +44,11 @@ DEFAULT_SIGS_DIR = ROOT / "tools" / "capa" / "sigs"
 CLI_SCRIPT = ROOT / "scripts" / "static_triage.py"
 
 
-STEP_DISPLAY_ORDER: List[str] = [
-    "md5",
-    "sha1",
-    "sha256",
-    "extract",
-    "pe_meta",
-    "lief_meta",
-    "file",
-    "strings",
-    "capa",
-    "iocs",
-    "subfiles",
-    "report",
-    "finalize",
-]
-
-STEP_LABELS: Dict[str, str] = {
-    "md5": "MD5",
-    "sha1": "SHA1",
-    "sha256": "SHA256",
-    "extract": "Payload Extraction",
-    "pe_meta": "PE Metadata",
-    "lief_meta": "LIEF Analysis",
-    "file": "File Type (Linux tool / optional on Windows)",
-    "strings": "Strings (Linux tool / optional on Windows)",
-    "capa": "CAPA",
-    "iocs": "IOC Extraction",
-    "subfiles": "Subfile Triage",
-    "report": "Report Generation (PDF optional on Windows)",
-    "finalize": "Finalize",
-}
-
-STEP_NAME_MAP: Dict[str, str] = {
-    "md5": "md5",
-    "sha1": "sha1",
-    "sha256": "sha256",
-    "extract": "extract",
-    "pe_meta": "pe_meta",
-    "lief_meta": "lief_meta",
-    "file": "file",
-    "file1": "file",
-    "strings": "strings",
-    "capa": "capa",
-    "iocs": "iocs",
-    "subfiles": "subfiles",
-    "subfile": "subfiles",
-    "subfile_triage": "subfiles",
-    "report": "report",
-    "finalize": "finalize",
-}
-
-STEP_START_RE = re.compile(r"\bSTEP_START\b\s+(?P<step>\S+)")
-STEP_DONE_RE  = re.compile(r"\bSTEP_DONE\b\s+(?P<step>\S+)")
-STEP_FAIL_RE  = re.compile(r"\bSTEP_FAIL\b\s+(?P<step>\S+)")
-
-CASE_DIR_RE = re.compile(r'(?:\bcase_dir\b\s*[=:]\s*)(?P<p>[^"\'\r\n]+)', re.IGNORECASE)
-CASE_LINE_RE = re.compile(r"^\s*\[\+\]\s*Case:\s*(?P<p>.+?)\s*$", re.IGNORECASE)
-REPORT_STDOUT_MDHTML_RE = re.compile(r"\breport\.(md|html)\s*:\s*(?P<p>.+)$", re.IGNORECASE)
-REPORT_STDOUT_PDF_RE = re.compile(r"\breport\.pdf\s*:\s*(?P<p>.+)$", re.IGNORECASE)
-
-
 def norm_path_str(p: str) -> str:
     try:
         return str(Path(p))
     except Exception:
         return p
-
-
-def normalize_rules_dir(p: Path) -> Path:
-    if (p / "rules").is_dir():
-        return p / "rules"
-    return p
-
-
-def looks_like_rules_dir(p: Path) -> bool:
-    p2 = normalize_rules_dir(p)
-    return p2.is_dir() and (any(p2.rglob("*.yml")) or any(p2.rglob("*.yaml")))
-
-
-def looks_like_sigs_dir(p: Path) -> bool:
-    return p.is_dir() and any(p.glob("*.sig"))
 
 
 def load_config() -> Dict:

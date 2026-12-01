@@ -11,8 +11,9 @@ against a 22-byte probe file. It surfaced on `notepad.exe`.
 
 The markers still have to reach the GUI, which drives the engine as a
 subprocess with `stderr=subprocess.STDOUT` and parses its output with the
-regexes in `gui.controllers.static_analysis_controller`. Merging the streams is
-what makes stderr the right channel rather than a breaking change.
+regexes in `static_triage_engine.run_progress` (they lived in
+`gui.controllers.static_analysis_controller` until 1 Dec). Merging the streams
+is what makes stderr the right channel rather than a breaking change.
 
 **The format is a contract between two modules and had no test.** The engine
 emits these strings; the GUI matches them with three regexes. Either side could
@@ -26,12 +27,12 @@ import sys
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 
-from gui.controllers.static_analysis_controller import (
+from static_triage_engine.engine import _progress
+from static_triage_engine.run_progress import (
     SUBFILE_DONE_RE,
     SUBFILE_START_RE,
     SUBFILE_TRIAGE_RE,
 )
-from static_triage_engine.engine import _progress
 
 
 class ProgressGoesToStderr(unittest.TestCase):

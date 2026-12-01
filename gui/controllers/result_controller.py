@@ -10,6 +10,7 @@ from static_triage_engine.case_result import (
     result_headline,
     virustotal_view,
 )
+from static_triage_engine.run_progress import virustotal_key_source
 
 #: The counts line with nothing in it, for the reset and the empty case.
 _NO_COUNTS = counts_line({})
@@ -55,10 +56,13 @@ class ResultController:
         app.latest_dynamic_result = {}
         app.latest_spec_result = {}
 
+        # The engine inherits `VT_API_KEY` from the environment when the key
+        # field is empty, so "disabled" was only true when neither had one.
+        source = virustotal_key_source(app.vt_api_key_var.get())
         self._show_virustotal({
-            "status": ("VirusTotal: waiting for result"
-                       if app.vt_api_key_var.get().strip()
-                       else "VirusTotal: disabled"),
+            "status": {"window": "VirusTotal: waiting for result",
+                       "environment": "VirusTotal: waiting for result (key from VT_API_KEY)",
+                       }.get(source, "VirusTotal: disabled"),
             "name": "-", "counts": {}, "link": "", "found": False,
         })
 
@@ -84,5 +88,5 @@ class ResultController:
         self._show_virustotal(virustotal_view(
             embedded=data.get("virustotal"),
             raw=load_virustotal(case_dir),
-            api_key_present=bool(app.vt_api_key_var.get().strip()),
+            api_key_present=bool(virustotal_key_source(app.vt_api_key_var.get())),
         ))

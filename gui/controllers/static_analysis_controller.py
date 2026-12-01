@@ -3,7 +3,6 @@ from __future__ import annotations
 import json
 import os
 import queue
-import re
 import threading
 import time
 import subprocess
@@ -12,37 +11,30 @@ from datetime import datetime
 from pathlib import Path
 from tkinter import messagebox
 
-from gui.gui_utils import (
-    CASE_DIR_RE,
-    CASE_LINE_RE,
-    REPORT_STDOUT_MDHTML_RE,
-    REPORT_STDOUT_PDF_RE,
-    STEP_DISPLAY_ORDER,
-    STEP_DONE_RE,
-    STEP_FAIL_RE,
-    STEP_NAME_MAP,
-    STEP_START_RE,
-    build_cli_args,
-    choose_python_exe,
-    run_cli_streaming,
-)
+from gui.gui_utils import build_cli_args, choose_python_exe
 
+from static_triage_engine.case_result import load_case_result
 from static_triage_engine.combine_case import combine_case
 from static_triage_engine.proc import no_window
-
-SUBFILE_TRIAGE_RE = re.compile(
-    r"^\[subfile:triage\]\s+selected=(?P<selected>\d+)\s+limit=(?P<limit>\d+)",
-    re.I,
-)
-
-SUBFILE_START_RE = re.compile(
-    r"^\[subfile:start\]\s+(?P<idx>\d+)/(?P<total>\d+)\s+(?P<name>.+)$",
-    re.I,
-)
-
-SUBFILE_DONE_RE = re.compile(
-    r"^\[subfile:done\]\s+(?P<idx>\d+)/(?P<total>\d+)\s+(?P<rest>.+)$",
-    re.I,
+# The window's decisions -- each row's status word, what a finished run means
+# for the rows nothing was heard about, the run summary -- are in
+# `run_progress`, where they have tests. The subfile patterns are re-exported
+# here because this is where they used to live.
+from static_triage_engine.run_progress import (  # noqa: F401
+    SUBFILE_DONE_RE,
+    SUBFILE_START_RE,
+    SUBFILE_TRIAGE_RE,
+    case_dir_from_console,
+    case_home_of,
+    case_layout,
+    case_metadata,
+    console_progress,
+    final_pct,
+    final_step_states,
+    log_step_update,
+    safe_case_name,
+    static_dir_of,
+    static_run_summary,
 )
 
 
@@ -67,8 +59,8 @@ class StaticAnalysisController:
             dynamic_analysis\\
             metadata\\
                 static_run_summary.json
-                combined_score.json
-            combined_score.json
+                combined_verdict.json
+            combined_verdict.json
 
     How this works:
 
@@ -97,45 +89,17 @@ class StaticAnalysisController:
     # Folder layout helpers
     # ---------------------------------------------------------------------
 
-    @staticmethod
-    def _safe_case_name(value: str) -> str:
-        value = (value or "static_case").strip()
-        value = re.sub(r"[^A-Za-z0-9_.-]+", "_", value)
-        value = value.strip("._-")
-        return value or "static_case"
+    _safe_case_name = staticmethod(safe_case_name)
 
     def _case_layout(self, case_root: Path, case: str) -> tuple[Path, Path]:
-        """
-        Returns:
-            case_home_dir, static_output_dir
-        """
-        safe_case = self._safe_case_name(case)
-        case_home_dir = Path(case_root) / safe_case
-        static_output_dir = case_home_dir / "static_analysis"
-        return case_home_dir, static_output_dir
+        """Returns `(case_home_dir, static_output_dir)`."""
+        return case_layout(case_root, case)
 
     def _normalize_case_home(self, path: Path) -> Path:
-        """
-        If a module folder is provided, return its parent case home.
-        """
-        if path.name in {
-            "static_analysis",
-            "dynamic_analysis",
-            "spec_analysis",
-            "api_analysis",
-            "extension_analysis",
-        }:
-            return path.parent
-        return path
+        return case_home_of(path)
 
     def _static_output_from_home_or_detected(self, path: Path) -> Path:
-        """
-        If a detected path is already the static_analysis folder, return it.
-        If it is the case home, return case_home/static_analysis.
-        """
-        if path.name == "static_analysis":
-            return path
-        return path / "static_analysis"
+        return static_dir_of(path)
 
     def _ensure_case_layout(self, case_home_dir: Path, static_output_dir: Path, sample: Path):
         case_home_dir.mkdir(parents=True, exist_ok=True)
@@ -147,17 +111,8 @@ class StaticAnalysisController:
         (case_home_dir / "metadata").mkdir(parents=True, exist_ok=True)
         (static_output_dir / "metadata").mkdir(parents=True, exist_ok=True)
 
-        metadata = {
-            "case_name": case_home_dir.name,
-            "case_home": str(case_home_dir),
-            "static_analysis_dir": str(static_output_dir),
-            "dynamic_analysis_dir": str(case_home_dir / "dynamic_analysis"),
-            "sample_path": str(sample),
-            "sample_name": sample.name,
-            "layout_version": "ringforge-case-layout-1.0",
-            "updated_at": datetime.now().isoformat(timespec="seconds"),
-        }
-
+        metadata = case_metadata(case_home_dir, static_output_dir, sample,
+                                 datetime.now().isoformat(timespec="seconds"))
         (case_home_dir / "case_metadata.json").write_text(
             json.dumps(metadata, indent=2),
             encoding="utf-8",
@@ -179,22 +134,16 @@ class StaticAnalysisController:
             static_meta_dir.mkdir(parents=True, exist_ok=True)
             case_meta_dir.mkdir(parents=True, exist_ok=True)
 
-            score_value = app.score_var.get().strip()
-            verdict_value = app.verdict_var.get().strip()
-            confidence_value = app.confidence_var.get().strip()
-
-            payload = {
-                "test_name": app.case_var.get().strip() or case_home_dir.name,
-                "analysis_type": "static",
-                "sample_path": app.sample_var.get().strip(),
-                "case_home": str(case_home_dir),
-                "static_analysis_dir": str(static_output_dir),
-                "completed_at": datetime.now().isoformat(timespec="seconds"),
-                "score": score_value if score_value else "-",
-                "status": "completed",
-                "verdict": verdict_value if verdict_value else "-",
-                "confidence": confidence_value if confidence_value else "-",
-            }
+            # From the case folder, not the Results tiles: the summary used
+            # to copy whatever the screen held, and no band.
+            payload = static_run_summary(
+                test_name=app.case_var.get().strip() or case_home_dir.name,
+                sample_path=app.sample_var.get().strip(),
+                case_home=case_home_dir,
+                static_dir=static_output_dir,
+                completed_at=datetime.now().isoformat(timespec="seconds"),
+                result=load_case_result(static_output_dir),
+            )
 
             # Write in the static module folder.
             (static_meta_dir / "static_run_summary.json").write_text(
@@ -230,7 +179,7 @@ class StaticAnalysisController:
             return
 
         try:
-            sample, case, case_root, rules, sigs = app._validate_inputs()
+            sample, case, case_root, capa = app._validate_inputs()
         except Exception as e:
             messagebox.showerror("Analysis failed", str(e))
             app._set_static_running_state(False)
@@ -275,10 +224,13 @@ class StaticAnalysisController:
         vt_api_key = app.vt_api_key_var.get().strip()
         env_overrides = {
             "CASE_ROOT_DIR": str(case_home_dir),
-            "CAPA_RULES_DIR": str(rules),
-            "CAPA_SIGS_DIR": str(sigs),
             "PYTHONIOENCODING": "utf-8",
         }
+        # Only a usable pair is handed over; otherwise the engine uses its
+        # default, which is capa's embedded rules in the release zip.
+        if capa.external:
+            env_overrides["CAPA_RULES_DIR"] = str(capa.rules)
+            env_overrides["CAPA_SIGS_DIR"] = str(capa.sigs)
         if vt_api_key:
             env_overrides["VT_API_KEY"] = vt_api_key
 
@@ -308,7 +260,7 @@ class StaticAnalysisController:
         app.output.insert("end", f"  case={case}\n")
         app.output.insert("end", f"  case_home={case_home_dir}\n")
         app.output.insert("end", f"  static_output={static_output_dir}\n")
-        app.output.insert("end", f"  rules={rules}\n  sigs={sigs}\n\n")
+        app.output.insert("end", f"  {capa.note}\n\n")
         app.output.see("end")
 
         self.start_log_tail(static_output_dir)
@@ -469,47 +421,24 @@ class StaticAnalysisController:
             case_home_dir = configured_home
             static_output_dir = self._static_output_from_home_or_detected(case_home_dir) if case_home_dir else None
 
-        if rc == 0:
-            if static_output_dir:
-                report_md = static_output_dir / "report.md"
-                report_html = static_output_dir / "report.html"
-                report_pdf = static_output_dir / "report.pdf"
+        if rc == 0 and static_output_dir:
+            app._update_result_summary_from_case(static_output_dir)
+            self._save_static_test_summary(static_output_dir, case_home_dir)
 
-                if report_md.exists() or report_html.exists() or report_pdf.exists():
-                    app._set_step("report", 100, "done")
+            try:
+                combine_case(case_home_dir or static_output_dir, write_output=True)
+            except Exception as e:
+                app.output.insert("end", f"[warn] Case verdict refresh failed: {e}\n")
+                app.output.see("end")
 
-                app._update_result_summary_from_case(static_output_dir)
-                self._save_static_test_summary(static_output_dir, case_home_dir)
+            # After static summary is updated, expose the case home to the rest
+            # of the app so dynamic/spec modules use the shared case folder.
+            if case_home_dir:
+                app.case_dir_detected = case_home_dir
+        elif static_output_dir:
+            app._update_result_summary_from_case(static_output_dir)
 
-                try:
-                    combine_case(case_home_dir or static_output_dir, write_output=True)
-                except Exception as e:
-                    app.output.insert("end", f"[warn] Case verdict refresh failed: {e}\n")
-                    app.output.see("end")
-
-                # After static summary is updated, expose the case home to the rest
-                # of the app so dynamic/spec modules use the shared case folder.
-                if case_home_dir:
-                    app.case_dir_detected = case_home_dir
-                    
-            subfiles_status = app.step_widgets.get("subfiles", {}).get("status")
-            if subfiles_status is not None and subfiles_status.cget("text") == "idle":
-                app._set_step("subfiles", 100, "skipped")
-
-            app._set_step("finalize", 100, "done")
-
-            for step_key in STEP_DISPLAY_ORDER:
-                st_lbl = app.step_widgets.get(step_key, {}).get("status")
-                if st_lbl is not None and st_lbl.cget("text") in ("idle", "running"):
-                    app._set_step(step_key, 100, "done")
-
-            app._recalc_overall()
-            app.overall_var.set(100)
-            app.overall_text.configure(text="100%")
-        else:
-            if static_output_dir:
-                app._update_result_summary_from_case(static_output_dir)
-            app._recalc_overall()
+        self._settle_steps(rc, was_cancelled, static_output_dir)
 
         app.run_btn.configure(state="normal")
         if getattr(app, "cancel_btn", None) is not None:
@@ -526,6 +455,36 @@ class StaticAnalysisController:
                 "Completed",
                 f"Analysis finished with exit code {rc}.\nCheck output for details.",
             )
+
+    def _settle_steps(self, rc: int, was_cancelled: bool, static_output_dir: Path | None) -> None:
+        """Give every row its final word, from the engine's own record.
+
+        This used to mark every row still idle or running "done" after a
+        successful run -- so a disabled extraction, a skipped strings pass and
+        a step whose log line never arrived all read as finished scans.
+        """
+        app = self.app
+
+        def _read(name: str):
+            if not static_output_dir:
+                return None
+            try:
+                return json.loads((Path(static_output_dir) / name).read_text(encoding="utf-8"))
+            except Exception:
+                return None
+
+        report_written = bool(static_output_dir) and any(
+            (Path(static_output_dir) / name).exists()
+            for name in ("report.md", "report.html", "report.pdf"))
+        shown = {key: widgets["status"].cget("text")
+                 for key, widgets in app.step_widgets.items() if widgets.get("status") is not None}
+        final = final_step_states(shown, rc=rc, cancelled=was_cancelled,
+                                  runlog=_read("runlog.json"), summary=_read("summary.json"),
+                                  report_written=report_written)
+        for key, word in final.items():
+            if key in shown and word != shown[key]:
+                app._set_step(key, final_pct(word), word)
+        app._recalc_overall()
 
     # ---------------------------------------------------------------------
     # Output/log handling
@@ -553,51 +512,15 @@ class StaticAnalysisController:
                         self.start_log_tail(app.static_case_dir_detected)
                         app._update_result_summary_from_case(app.static_case_dir_detected)
 
-                if REPORT_STDOUT_MDHTML_RE.search(line):
-                    app._set_step("report", 100, "done")
+                progress = console_progress(line)
+                if progress is not None:
+                    for update in progress.steps:
+                        app._set_step(update.step, update.pct, update.status)
+                    if progress.running is not None:
+                        app.running_var.set(progress.running)
+                    if progress.status is not None:
+                        app.status_var.set(progress.status)
                     app._recalc_overall()
-
-                mpdf = REPORT_STDOUT_PDF_RE.search(line)
-                if mpdf:
-                    val = (mpdf.group("p") or "").strip()
-                    if val.lower() != "none":
-                        app._set_step("report", 100, "done")
-                        app._recalc_overall()
-                
-                m_sub_triage = SUBFILE_TRIAGE_RE.search(line)
-                if m_sub_triage:
-                    selected = int(m_sub_triage.group("selected"))
-                    limit = int(m_sub_triage.group("limit"))
-                    app.status_var.set(f"Subfile triage started: {selected} selected, limit {limit}")
-                    app.running_var.set(f"Subfile triage: 0/{selected}")
-                    app._set_step("subfiles", 15, "running")
-                    app._recalc_overall()
-
-                m_sub_start = SUBFILE_START_RE.search(line)
-                if m_sub_start:
-                    idx = int(m_sub_start.group("idx"))
-                    total = int(m_sub_start.group("total"))
-                    name = m_sub_start.group("name").strip()
-                    pct = int(round((idx / max(total, 1)) * 100))
-                    app.status_var.set(f"Subfile triage {idx}/{total}: {name}")
-                    app.running_var.set(f"Subfile triage: {idx}/{total}")
-                    app._set_step("subfiles", min(95, max(15, pct)), f"{idx}/{total}")
-                    app._recalc_overall()
-
-                m_sub_done = SUBFILE_DONE_RE.search(line)
-                if m_sub_done:
-                    idx = int(m_sub_done.group("idx"))
-                    total = int(m_sub_done.group("total"))
-                    pct = int(round((idx / max(total, 1)) * 100))
-                    app.running_var.set(f"Subfile triage: {idx}/{total}")
-                    app._set_step("subfiles", min(95, max(15, pct)), f"{idx}/{total}")
-                    app._recalc_overall()
-                    
-                    if idx >= total:
-                        app._set_step("subfiles", 100, "done")
-                        app.running_var.set("Running...")
-                        app.status_var.set("Subfile triage completed.")
-                        app._recalc_overall()
 
                 app.output.insert("end", line)
                 app.output.see("end")
@@ -655,64 +578,10 @@ class StaticAnalysisController:
                 if not line:
                     continue
 
-                m = STEP_START_RE.search(line)
-                if m:
-                    raw = m.group("step")
-                    step_key = STEP_NAME_MAP.get(raw, raw)
-                    app.after(0, lambda s=step_key: (app._set_step(s, 15, "running"), app._recalc_overall()))
-                    continue
-
-                m = STEP_DONE_RE.search(line)
-                if m:
-                    raw = m.group("step")
-                    step_key = STEP_NAME_MAP.get(raw, raw)
-                    app.after(0, lambda s=step_key: (app._set_step(s, 100, "done"), app._recalc_overall()))
-                    continue
-
-                m = STEP_FAIL_RE.search(line)
-                if m:
-                    raw = m.group("step")
-                    step_key = STEP_NAME_MAP.get(raw, raw)
-                    line_lower = line.lower()
-                    optional_na_steps = {"extract", "file", "filetype", "strings", "capa"}
-
-                    if "cancelled" in line_lower or "canceled" in line_lower:
-                        fail_label = "cancelled"
-                    elif (
-                        os.name == "nt"
-                        and step_key in optional_na_steps
-                        and (
-                            "winerror 2" in line_lower
-                            or "cannot find the file specified" in line_lower
-                            or "rc=127" in line_lower
-                            or "tool not found" in line_lower
-                        )
-                    ):
-                        fail_label = "n/a"
-                    else:
-                        fail_label = "failed"
-
-                    app.after(
-                        0,
-                        lambda s=step_key, lbl=fail_label: (
-                            app._set_step(s, 100, lbl),
-                            app._recalc_overall(),
-                        ),
-                    )
+                update = log_step_update(line)
+                if update is not None:
+                    app.after(0, lambda u=update: (
+                        app._set_step(u.step, u.pct, u.status), app._recalc_overall()))
 
     def maybe_detect_case_dir_from_stdout(self, line: str):
-        m = CASE_LINE_RE.match(line)
-        if m:
-            p = m.group("p").strip().strip('"')
-            pp = Path(p)
-            if pp.is_dir():
-                return pp
-
-        m2 = CASE_DIR_RE.search(line)
-        if m2:
-            p = m2.group("p").strip().strip("'").strip('"')
-            pp = Path(p)
-            if pp.is_dir():
-                return pp
-
-        return None
+        return case_dir_from_console(line)

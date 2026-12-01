@@ -27,11 +27,14 @@ from gui.gui_utils import (
     STEP_LABELS,
     PRESETS,
     norm_path_str,
-    normalize_rules_dir,
-    looks_like_rules_dir,
-    looks_like_sigs_dir,
     load_config,
     save_config,
+)
+from static_triage_engine.run_progress import (
+    CapaRules,
+    capa_rules,
+    overall_percent,
+    virustotal_key_source,
 )
 from gui.main_sections import (
     build_bottom_actions,
@@ -441,18 +444,20 @@ class App(tk.Tk):
             text=f"Effective: extract={extract} | subfiles={subfiles} | subfile_limit={limit} | strings={sm}"
         )
 
+    def _capa_rules(self) -> CapaRules:
+        return capa_rules(self.rules_var.get(), self.sigs_var.get(),
+                          default_rules=DEFAULT_RULES_DIR)
+
     def _refresh_path_status(self):
-        rules_ok = looks_like_rules_dir(Path(self.rules_var.get().strip()))
-        sigs_ok = looks_like_sigs_dir(Path(self.sigs_var.get().strip()))
-        vt_set = bool(self.vt_api_key_var.get().strip())
+        capa = self._capa_rules()
+        vt_source = virustotal_key_source(self.vt_api_key_var.get())
+        # Short words: the line shares a row with the Run and Cancel buttons
+        # and is cut off at the window's minimum width past ~50 characters.
+        vt_word = {"window": "SET", "environment": "FROM ENV"}.get(vt_source, "MISSING")
+        capa_word = {"folder": "OK", "default": "DEFAULT"}.get(capa.source, "BUILT-IN")
+        self.tools_status_var.set(f"capa rules: {capa_word} | VirusTotal key: {vt_word}")
 
-        self.tools_status_var.set(
-            f"Rules: {'OK' if rules_ok else 'MISSING/INVALID'} | "
-            f"Sigs: {'OK' if sigs_ok else 'MISSING/INVALID'} | "
-            f"VirusTotal API key: {'SET' if vt_set else 'MISSING'}"
-        )
-
-    def _validate_inputs(self) -> Tuple[Path, str, Path, Path, Path]:
+    def _validate_inputs(self) -> Tuple[Path, str, Path, CapaRules]:
         sample = Path(self.sample_var.get().strip())
         if not sample.exists():
             raise FileNotFoundError(f"Sample not found:\n{sample}")
@@ -462,17 +467,10 @@ class App(tk.Tk):
         case_root = Path(self.case_root_var.get().strip())
         case_root.mkdir(parents=True, exist_ok=True)
 
-        rules_raw = Path(self.rules_var.get().strip())
-        sigs = Path(self.sigs_var.get().strip())
-
-        if not looks_like_rules_dir(rules_raw):
-            raise FileNotFoundError(f"capa rules folder invalid:\n{rules_raw}")
-        rules = normalize_rules_dir(rules_raw)
-
-        if not looks_like_sigs_dir(sigs):
-            raise FileNotFoundError(f"capa sigs folder invalid:\n{sigs}")
-
-        return sample, case, case_root, rules, sigs
+        # **No longer a reason to refuse the run.** The release zip ships no
+        # `tools/capa-rules` on purpose, and the engine falls back to capa's
+        # embedded rules; this check refused every static analysis there.
+        return sample, case, case_root, self._capa_rules()
 
     def _reset_progress(self):
         for w in self.steps_frame.winfo_children():
@@ -539,13 +537,9 @@ class App(tk.Tk):
                 pass
 
     def _recalc_overall(self):
-        completed = 0
-        resolved_statuses = {"done", "failed", "error", "skipped", "n/a"}
-        for step_key in STEP_DISPLAY_ORDER:
-            st = self.step_widgets[step_key]["status"].cget("text").strip().lower()
-            if st in resolved_statuses:
-                completed += 1
-        pct = int(round((completed / max(1, len(STEP_DISPLAY_ORDER))) * 100))
+        pct = overall_percent(
+            self.step_widgets[step_key]["status"].cget("text")
+            for step_key in STEP_DISPLAY_ORDER if step_key in self.step_widgets)
         self.overall_var.set(pct)
         self.overall_text.configure(text=f"{pct}%")
 

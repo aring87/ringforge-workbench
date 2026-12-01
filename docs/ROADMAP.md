@@ -264,7 +264,22 @@ use each module end to end, by hand, on real cases from the corpora. The
 first pass was done by reading code; this one is done by using the tool.
 One module at a time, each closed in HANDOFF before the next starts:
 
-- [ ] Static Analysis
+- [ ] Static Analysis. **1 Dec: the window is done; one verdict decision
+      waits.**
+      * **Used, not read:** the real controller driven headless over six
+        real samples, before (`7c076fe`) and after, beside the engine's
+        own `runlog.json`. Screenshots of the real window, and the Results
+        reader over all 926 real static case folders.
+      * **Fixed:** skipped steps read "done"; three steps had no row; the
+        window refused to start without `tools\capa-rules`, which the zip
+        does not ship; "VirusTotal: disabled" while the environment's key
+        looked hashes up; the saved run summary copied the screen. The
+        logic is in `static_triage_engine/run_progress.py` now.
+      * **Waiting on a decision:** capa skipped for size, and a failed IOC
+        extraction, still count as collected in the verdict. 56 of 926 real
+        cases, 34 of them reading "No Indicators Found" with coverage
+        complete. Proposed, not made.
+      * HANDOFF, *Pick up here — 1 Dec, Step 4 started: Static Analysis*.
 - [ ] Dynamic Analysis, including the `_find_latest_dynamic_summary` /
       `_find_latest_dynamic_findings` pairing in `gui/dynamic_window.py`.
       Each picks the newest file on its own, so a summary can be paired
@@ -277,6 +292,13 @@ One module at a time, each closed in HANDOFF before the next starts:
       exit code)
 - [ ] Launcher / main window, plus `logon_capture.py`'s default path in
       `scripts/`
+      * Found 1 Dec in passing: the launcher's saved-tests list still
+        reads `combined_score.json`, the name retired for
+        `combined_verdict.json`. Nothing writes it now, so only case
+        folders from before that change get a combined row.
+      * The main window's minimum size (1240x940) leaves the Console and
+        Results cards a sliver each, and hides the Results tiles' values.
+        This was already so on `7c076fe`.
 
 ### Step 5 — after v1: replace the tools that cannot be redistributed
 

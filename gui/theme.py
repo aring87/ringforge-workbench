@@ -76,6 +76,11 @@ STATUS_COLORS = {
     "idle": (NEUTRAL, NEUTRAL_SOFT),
     "n/a": (NEUTRAL, NEUTRAL_SOFT),
     "skipped": (NEUTRAL, NEUTRAL_SOFT),
+    # Pipeline rows, from `static_triage_engine.run_progress`: a run that
+    # stopped before a step, and subfile triage with nothing to triage.
+    "not run": (NEUTRAL, NEUTRAL_SOFT),
+    "none": (NEUTRAL, NEUTRAL_SOFT),
+    "cancelled": (WARNING, WARNING_SOFT),
     "suspicious": (WARNING, WARNING_SOFT),
     "medium": (WARNING, WARNING_SOFT),
     "warning": (WARNING, WARNING_SOFT),
