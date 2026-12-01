@@ -42,6 +42,7 @@ from dynamic_analysis import run_progress as rp
 from dynamic_analysis.containment import detonation_refusal
 from dynamic_analysis.run_config import build_config
 from static_triage_engine.combine_case import combine_case
+from static_triage_engine.run_progress import CASE_NAME_MAX, case_name_for
 from ringforge.resources import app_root, asset, procmon_configs_dir
 from gui import theme as T
 from gui.components import Card, Checkbox, HeaderBar, RoundedButton, StatTile, card_title
@@ -137,15 +138,21 @@ class DynamicAnalysisWindow(tk.Toplevel):
             except Exception:
                 case_root_value = ""
 
-        default_case_name = main_case_name or Path(main_sample or "sample").stem or "dynamic_case"
-        default_case_name = self._safe_case_name(default_case_name)
+        # The main window's root, not the working directory: a release
+        # started from a shortcut has its cwd wherever the shortcut says.
+        default_case_root = Path(case_root_value) if case_root_value else (app_root() / "cases")
 
-        default_case_root = Path(case_root_value) if case_root_value else (Path.cwd() / "cases")
-
-        if app_case_dir_detected:
+        if main_sample:
+            # The folder this sample's static half uses. See
+            # `run_progress.dynamic_case_home`.
+            default_case_home = rp.dynamic_case_home(
+                main_sample, case_root=default_case_root, main_sample=main_sample,
+                main_case=main_case_name, detected=app_case_dir_detected)
+        elif app_case_dir_detected:
             default_case_home = Path(app_case_dir_detected)
         else:
-            default_case_home = default_case_root / default_case_name
+            default_case_home = default_case_root / self._safe_case_name(
+                main_case_name or "dynamic_case")
 
         default_dynamic_output = default_case_home / "dynamic_analysis"
 
@@ -409,27 +416,47 @@ class DynamicAnalysisWindow(tk.Toplevel):
     # Path helpers
     # -------------------------------------------------------------------------
 
-    #: Longest sample-derived case name. See the orchestrator's matching cap.
-    #:
-    #: The case name appears twice in every artifact path -- once as the case
-    #: folder and again inside the run directory name -- so a sample named as
-    #: its full SHA-256 costs roughly 155 characters before anything else.
-    #: MalwareBazaar names every sample that way, and the first live one failed
-    #: with "The filename or extension is too long".
-    _MAX_CASE_NAME = 24
+    #: Longest sample-derived case name: `run_progress.CASE_NAME_MAX`, the
+    #: rule every window shares since 1 Dec. The case name appears twice in
+    #: every dynamic artifact path -- as the case folder and inside the run
+    #: directory name -- and a SHA-256-named sample failed with "The filename
+    #: or extension is too long" before there was a cap.
+    _MAX_CASE_NAME = CASE_NAME_MAX
 
     @staticmethod
     def _safe_case_name(value: str) -> str:
-        value = (value or "dynamic_case").strip()
-        value = re.sub(r"[^A-Za-z0-9_.-]+", "_", value)
-        value = value.strip("._-")
-        if len(value) > DynamicAnalysisWindow._MAX_CASE_NAME:
-            value = value[:DynamicAnalysisWindow._MAX_CASE_NAME].rstrip("._-")
-        return value or "dynamic_case"
+        """`case_name_for`: the Static window's rule too, so one sample's
+        halves land in one folder. It keeps a long name's end, where the
+        build hash is; this kept the first 24 characters."""
+        return case_name_for(value or "dynamic_case")
 
     def _project_root(self) -> Path:
-        """Case folders, `config.json` and `tools/` all hang off this."""
+        """`config.json` and `tools/` hang off this; cases hang off `_case_root`."""
         return app_root()
+
+    def _case_root(self) -> Path:
+        """The main window's case root, which its static analysis writes under.
+
+        This window used `<app root>\\cases` whatever the main window was set
+        to, so with any other root a sample's two halves were in two places.
+        """
+        var = getattr(self.app, "case_root_var", None)
+        try:
+            text = var.get().strip() if var is not None else ""
+        except Exception:
+            text = ""
+        return Path(text) if text else self._project_root() / "cases"
+
+    def _main_context(self) -> dict:
+        """The main window's sample, case name and last case folder."""
+        def read(name):
+            var = getattr(self.app, name, None)
+            try:
+                return var.get().strip() if var is not None else ""
+            except Exception:
+                return ""
+        return {"main_sample": read("sample_var"), "main_case": read("case_var"),
+                "detected": getattr(self.app, "case_dir_detected", None)}
 
     def _get_case_home_dir(self) -> Path:
         raw = self.case_dir_var.get().strip()
@@ -437,8 +464,10 @@ class DynamicAnalysisWindow(tk.Toplevel):
             return Path(raw)
 
         sample = self.sample_var.get().strip()
-        case_name = self._safe_case_name(Path(sample).stem if sample else "dynamic_case")
-        return self._project_root() / "cases" / case_name
+        if sample:
+            return rp.dynamic_case_home(sample, case_root=self._case_root(),
+                                        **self._main_context())
+        return self._case_root() / "dynamic_case"
 
     def _get_dynamic_output_dir(self) -> Path:
         raw = self.dynamic_output_dir_var.get().strip()
@@ -509,11 +538,16 @@ class DynamicAnalysisWindow(tk.Toplevel):
         self._sync_case_dir_to_sample()
 
     def _sync_case_dir_to_sample(self, force: bool = False) -> None:
-        """Point the case folder at cases/<sample name>.
+        """Point the case folder at the one this sample's static half uses.
 
         Does nothing once the analyst has picked a folder by hand: an explicit
         choice outranks the convention, including the case where several samples
         genuinely belong to one case.
+
+        **It used to point at `<app root>\\cases\\<first 24 characters>`**,
+        overriding the case the main window -- or the launcher's saved test --
+        had just handed this window. For a name longer than 24 characters,
+        637 of 1,618 real ones, that split the sample's analysis in two.
         """
         if self._case_dir_manual and not force:
             return
@@ -522,8 +556,8 @@ class DynamicAnalysisWindow(tk.Toplevel):
         if not sample:
             return
 
-        case_name = self._safe_case_name(Path(sample).stem)
-        new_case_home = self._project_root() / "cases" / case_name
+        new_case_home = rp.dynamic_case_home(
+            sample, case_root=self._case_root(), **self._main_context())
 
         if str(new_case_home) == self.case_dir_var.get().strip():
             return
@@ -1780,26 +1814,11 @@ class DynamicAnalysisWindow(tk.Toplevel):
             self._case_dir_manual = True
             self.case_dir_var.set(str(case_home))
         else:
-            app_case_var = getattr(self.app, "case_var", None)
-            app_case_root_var = getattr(self.app, "case_root_var", None)
-
-            case_name = ""
-            if app_case_var is not None:
-                try:
-                    case_name = app_case_var.get().strip()
-                except Exception:
-                    case_name = ""
-
-            case_root = ""
-            if app_case_root_var is not None:
-                try:
-                    case_root = app_case_root_var.get().strip()
-                except Exception:
-                    case_root = ""
-
-            case_name = self._safe_case_name(case_name or Path(main_sample).stem or "dynamic_case")
-            case_root_path = Path(case_root) if case_root else (Path.cwd() / "cases")
-            self.case_dir_var.set(str(case_root_path / case_name))
+            # The main window's case for its own sample, by the shared rule
+            # and under its root -- not the working directory, which is
+            # wherever a shortcut started the program.
+            self.case_dir_var.set(str(rp.dynamic_case_home(
+                main_sample, case_root=self._case_root(), **self._main_context())))
 
         self._sync_dynamic_output_to_case()
         self._refresh_summary_from_inputs()

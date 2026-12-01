@@ -33,6 +33,8 @@ from gui.gui_utils import (
 from static_triage_engine.run_progress import (
     CapaRules,
     capa_rules,
+    case_name_for,
+    followed_case_name,
     overall_percent,
     virustotal_key_source,
 )
@@ -129,6 +131,12 @@ class App(tk.Tk):
 
             self.case_dir_detected = None
             self.step_widgets = {}
+
+            # The case name follows the sample unless somebody typed it: see
+            # `followed_case_name`. A trace rather than the Browse button,
+            # because a path is as often pasted in.
+            self._last_sample = self.sample_var.get().strip()
+            self.sample_var.trace_add("write", self._on_sample_changed)
 
             self.static_controller = StaticAnalysisController(self)
             self.result_controller = ResultController(self)
@@ -323,10 +331,18 @@ class App(tk.Tk):
         )
         if not path:
             return
+        # Setting the sample fires `_on_sample_changed`, which moves the case
+        # name with it unless it was typed by hand.
         self.sample_var.set(norm_path_str(path))
-        if not self.case_var.get().strip():
-            self.case_var.set(Path(path).stem[:64])
         self._save_cfg()
+
+    def _on_sample_changed(self, *_args):
+        sample = self.sample_var.get().strip()
+        previous = getattr(self, "_last_sample", "")
+        self._last_sample = sample
+        new = followed_case_name(self.case_var.get(), previous, sample)
+        if new is not None:
+            self.case_var.set(new)
 
     def _browse_case_root(self):
         start = Path(self.case_root_var.get()) if self.case_root_var.get() else ROOT
@@ -462,7 +478,8 @@ class App(tk.Tk):
         if not sample.exists():
             raise FileNotFoundError(f"Sample not found:\n{sample}")
 
-        case = self.case_var.get().strip() or sample.stem[:64]
+        # The shared rule, so the Dynamic window derives the same folder.
+        case = self.case_var.get().strip() or case_name_for(sample.stem)
 
         case_root = Path(self.case_root_var.get().strip())
         case_root.mkdir(parents=True, exist_ok=True)

@@ -283,8 +283,8 @@ One module at a time, each closed in HANDOFF before the next starts:
         * 53 benign installers over 100 MB now say coverage incomplete,
           34 of them instead of "No Indicators Found".
       * HANDOFF, *Pick up here — 1 Dec, Static Analysis closed*.
-- [ ] Dynamic Analysis. **1 Dec: the window and containment are done;
-      three proposals wait.**
+- [ ] Dynamic Analysis. **1 Dec: the window, containment and the case-folder
+      rule are done; the three coverage gaps wait.**
       * **Used, not read:** the real window's methods driven over all 799
         real dynamic runs, before (`954eb2e`) and after, beside each run's
         own record; its Run path on this workstation with execution
@@ -303,10 +303,14 @@ One module at a time, each closed in HANDOFF before the next starts:
         `warning` too. It refuses none of the 799 bench runs; used here, the
         window stops at the gate and `ringforge detonate` exits 4. The next
         guest smoke run must show `bench_profile.looks_like_vm: true`.
-      * **Proposed, waiting:** the two windows put a long-named sample's
-        halves in different case folders; three coverage gaps in the dynamic
-        scorer (38 samples never ran, 19 runs with no Procmon, 39 with no
-        Autoruns baseline, all counted as collected).
+      * **One case folder per sample, agreed by the user:** the two windows
+        split 637 of 1,618 real samples' halves into two folders. One rule
+        now, `case_name_for` (first 15 + last 8 over 24 characters: no
+        collision among the 1,618, every real path under 260), and the
+        Dynamic window uses the static half's folder.
+      * **Proposed, waiting:** three coverage gaps in the dynamic scorer (38
+        samples never ran, 19 runs with no Procmon, 39 with no Autoruns
+        baseline, all counted as collected).
       * HANDOFF, *Pick up here — 1 Dec, Dynamic Analysis*.
 - [ ] Spec Analysis, including its two views that disagree: a product
       decision to make, not a bug

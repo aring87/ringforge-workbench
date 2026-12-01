@@ -57,16 +57,22 @@ class CaseNameLengthTests(unittest.TestCase):
 class GuiCapMatchesOrchestratorTests(unittest.TestCase):
     def test_both_caps_agree(self) -> None:
         # The GUI names the case folder and the orchestrator names the run
-        # directory. A mismatch would silently reintroduce the overflow.
-        import re
-        from pathlib import Path
+        # directory. A mismatch would silently reintroduce the overflow. Since
+        # 1 Dec the GUI's cap is the shared `CASE_NAME_MAX`, which both the
+        # Static and the Dynamic window name cases by.
+        from gui.dynamic_window import DynamicAnalysisWindow
+        from static_triage_engine.run_progress import CASE_NAME_MAX
 
-        source = (Path(__file__).resolve().parents[2] / "gui" / "dynamic_window.py").read_text(
-            encoding="utf-8"
-        )
-        match = re.search(r"_MAX_CASE_NAME\s*=\s*(\d+)", source)
-        self.assertIsNotNone(match, "GUI cap not found")
-        self.assertEqual(int(match.group(1)), _MAX_NAME_COMPONENT)
+        self.assertEqual(CASE_NAME_MAX, _MAX_NAME_COMPONENT)
+        self.assertEqual(DynamicAnalysisWindow._MAX_CASE_NAME, CASE_NAME_MAX)
+
+    def test_the_shared_rule_fits_the_same_path(self) -> None:
+        from static_triage_engine.run_progress import case_name_for
+
+        name = case_name_for(SHA256)
+        self.assertLessEqual(len(name), _MAX_NAME_COMPONENT)
+        path = _PATH_TEMPLATE.format(name=name)
+        self.assertLess(len(path), MAX_PATH, path)
 
 
 if __name__ == "__main__":

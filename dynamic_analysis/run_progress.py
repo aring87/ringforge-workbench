@@ -456,6 +456,60 @@ def latest_existing(paths: Sequence[Path]) -> Path | None:
     return max(existing, key=lambda p: p.stat().st_mtime)
 
 
+def _same_path(a: Any, b: Any) -> bool:
+    import os
+
+    if not str(a or "").strip() or not str(b or "").strip():
+        return False
+    return (os.path.normcase(os.path.normpath(str(a).strip()))
+            == os.path.normcase(os.path.normpath(str(b).strip())))
+
+
+def dynamic_case_home(
+    sample: str | Path,
+    *,
+    case_root: str | Path,
+    main_sample: str = "",
+    main_case: str = "",
+    detected: str | Path | None = None,
+) -> Path:
+    """The case folder a dynamic run of `sample` goes in: its static half's.
+
+    **The Dynamic window used its own rule and its own root.** It followed the
+    sample to `<app root>\\cases\\<first 24 characters>`, overriding the case
+    the main window had just run static analysis into -- so for the 637 of
+    1,618 real sample names longer than 24, the two halves of one sample's
+    analysis landed in two folders and no combined verdict saw both. Opening
+    it from a saved test in the launcher lost the test's folder the same way.
+
+    In order:
+
+    1. The case the main window (or the launcher's saved test) last used, when
+       it belongs to this sample.
+    2. The main window's case name, when its sample is this sample.
+    3. `case_name_for` the sample, under the main window's case root.
+
+    "Belongs" is `preflight.case_matches_sample` on both names put through
+    `case_name_for`, so a folder named by the old 64-character rule still
+    matches.
+    """
+    from dynamic_analysis.preflight import case_matches_sample
+    from static_triage_engine.run_progress import (
+        MODULE_DIRS, case_home_for, case_name_for, safe_case_name)
+
+    sample = Path(sample)
+    named = (main_case or "").strip() if _same_path(sample, main_sample) else ""
+    if detected:
+        home = Path(detected)
+        if home.name.lower() in MODULE_DIRS:
+            home = home.parent
+        if home.name and (
+                (named and safe_case_name(named) == home.name)
+                or case_matches_sample(case_name_for(sample.stem), case_name_for(home.name))):
+            return home
+    return case_home_for(sample, named, Path(case_root))
+
+
 def report_stem(summary: Mapping[str, Any] | None, sample_text: str = "") -> str:
     """The report's file name stem: the run's own sample, else the field.
 

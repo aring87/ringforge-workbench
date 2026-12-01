@@ -459,6 +459,77 @@ def safe_case_name(value: str) -> str:
     return value or "static_case"
 
 
+#: Longest case name derived from a sample. The same 24 as the orchestrator's
+#: `_MAX_NAME_COMPONENT`, for the same reason: dynamic artifact paths are long.
+#: The longest real one is 156 characters below the case folder (a carved
+#: memory image, measured over 961 case folders on 1 Dec). With the 64 the
+#: Static window used, 80 of those cases pass Windows' 260 from a root like
+#: `C:\Users\<you>\dev\ringforge-workbench\cases`, and 327 from a release
+#: unzipped in Downloads; with 24, none do.
+CASE_NAME_MAX = 24
+
+#: Over the cap, a derived name keeps this much of its start and this much of
+#: its end. The end is where a name's distinguishing part usually is: a
+#: version, a build hash, the `_<8 hex>` the benign corpus appends.
+_HEAD, _TAIL = 15, 8
+
+
+def case_name_for(sample_stem: str) -> str:
+    """The case folder name a sample gets when nobody names one.
+
+    **One rule for every window.** The Static window took the stem's first 64
+    characters and the Dynamic window its first 24, so a sample with a longer
+    name -- 637 of the 1,618 real sample names on 1 Dec -- had its static
+    and dynamic halves in two case folders, and no combined verdict saw both.
+
+    Over 24 characters the name keeps its first 15 and its last 8 rather than
+    its first 24. Cutting the end merged `Corsair.Service.CpuIdRemote64_...`
+    and `Corsair.Service.CpuIdRemote_...` into one folder; keeping it merges
+    none of the 1,618.
+    """
+    value = safe_case_name(sample_stem)
+    if len(value) <= CASE_NAME_MAX:
+        return value
+    head = value[:_HEAD].rstrip("._-")
+    tail = value[-_TAIL:].lstrip("._-")
+    return f"{head}_{tail}" if head and tail else value[:CASE_NAME_MAX]
+
+
+def case_home_for(sample: str | Path, case_name: str, case_root: Path) -> Path:
+    """The case home a sample's analysis goes in: a name given, else the rule.
+
+    A name somebody typed is used as typed (made safe); only a name derived
+    from the sample is cut to `CASE_NAME_MAX`.
+    """
+    name = (case_name or "").strip() or case_name_for(Path(sample).stem)
+    return Path(case_root) / safe_case_name(name)
+
+
+def followed_case_name(case_name: str, previous_sample: str, sample: str) -> str | None:
+    """The case name once the sample changes, or None to leave it alone.
+
+    **The case follows the sample unless somebody typed it.** The Static
+    window derived a name only into an empty field, so the previous sample's
+    name -- saved in `config.json`, so even across restarts -- stayed, and the
+    next sample's static results went into the previous sample's case while
+    the Dynamic window put its dynamic results in a folder of its own. A name
+    equal to what the previous sample derived, by either the old rule or this
+    one, was not typed and is replaced; anything else is kept.
+    """
+    if not (sample or "").strip():
+        return None
+    current = (case_name or "").strip()
+    derived = {""}
+    previous = (previous_sample or "").strip()
+    if previous:
+        stem = Path(previous).stem
+        derived |= {case_name_for(stem), stem[:64], safe_case_name(stem[:64])}
+    if current not in derived:
+        return None
+    new = case_name_for(Path(sample).stem)
+    return None if new == current else new
+
+
 def case_layout(case_root: Path, case: str) -> tuple[Path, Path]:
     """`(case home, static output folder)` for a case name under a root."""
     home = Path(case_root) / safe_case_name(case)
