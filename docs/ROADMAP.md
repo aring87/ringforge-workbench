@@ -283,10 +283,28 @@ One module at a time, each closed in HANDOFF before the next starts:
         * 53 benign installers over 100 MB now say coverage incomplete,
           34 of them instead of "No Indicators Found".
       * HANDOFF, *Pick up here — 1 Dec, Static Analysis closed*.
-- [ ] Dynamic Analysis, including the `_find_latest_dynamic_summary` /
-      `_find_latest_dynamic_findings` pairing in `gui/dynamic_window.py`.
-      Each picks the newest file on its own, so a summary can be paired
-      with another run's findings.
+- [ ] Dynamic Analysis. **1 Dec: the window is done; one safety decision
+      waits.**
+      * **Used, not read:** the real window's methods driven over all 799
+        real dynamic runs, before (`954eb2e`) and after, beside each run's
+        own record; its Run path on this workstation with execution
+        replaced; screenshots.
+      * **Fixed:** every step read "done" at the end of every run (134
+        claims the record contradicts); "exited with code -1" for 328
+        samples still running; no verdict on screen; uncollected counts read
+        0; the window built its own run config, not `build_config`. The
+        logic is in `dynamic_analysis/run_progress.py`.
+      * **The pairing item is not a defect:** the two finders are never used
+        together.
+      * **Waiting on a decision:** containment refuses only `uncontained`,
+        and a physical workstation reads `warning` or `ok`. Proposed: refuse
+        on physical hardware and on `warning`; neither refuses any of the 799
+        bench runs.
+      * **Also found:** the two windows put a long-named sample's halves in
+        different case folders; three coverage gaps in the dynamic scorer
+        (38 samples never ran, 19 runs with no Procmon, 39 with no Autoruns
+        baseline, all counted as collected).
+      * HANDOFF, *Pick up here — 1 Dec, Dynamic Analysis started*.
 - [ ] Spec Analysis, including its two views that disagree: a product
       decision to make, not a bug
 - [ ] Browser Extension

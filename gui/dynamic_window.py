@@ -38,6 +38,8 @@ from dynamic_analysis.preflight import (
     warnings_message,
 )
 from dynamic_analysis.procmon_config import DEFAULT_PROCMON_CONFIG_NAME
+from dynamic_analysis import run_progress as rp
+from dynamic_analysis.run_config import build_config
 from static_triage_engine.combine_case import combine_case
 from ringforge.resources import app_root, asset, procmon_configs_dir
 from gui import theme as T
@@ -289,7 +291,8 @@ class DynamicAnalysisWindow(tk.Toplevel):
             )
         )
 
-        self.metric_score_var = tk.StringVar(value="-")
+        self.metric_verdict_var = tk.StringVar(value="-")
+        self.verdict_tile = None
         self.metric_process_var = tk.StringVar(value="-")
         self.metric_network_var = tk.StringVar(value="-")
         self.metric_filewrite_var = tk.StringVar(value="-")
@@ -542,76 +545,25 @@ class DynamicAnalysisWindow(tk.Toplevel):
         case_home = self._get_case_home_dir()
         self.dynamic_output_dir_var.set(str(case_home / "dynamic_analysis"))
 
+    # Finding a run on disk lives in `dynamic_analysis.run_progress` now. The
+    # findings list there includes `<run>/reports/`, where the orchestrator
+    # writes the file and the one place this window never looked.
+    #
+    # **The "pairing" item in ROADMAP is not a defect.** These two finders do
+    # pick independently, but nothing uses both: the export renders the
+    # summary when there is one and falls back to findings only when there is
+    # not, so no report ever mixed one run's summary with another's findings.
+
     def _latest_existing(self, paths):
-        existing = [p for p in paths if p.exists()]
-        if not existing:
-            return None
-        return sorted(existing, key=lambda p: p.stat().st_mtime, reverse=True)[0]
+        return rp.latest_existing(paths)
 
     def _find_latest_dynamic_summary(self, case_home: Path, dynamic_output: Optional[Path] = None) -> tuple[Optional[Path], list[Path]]:
-        """
-        Finds the newest dynamic_run_summary.json using both the new layout and
-        older compatibility paths.
-        """
-        dynamic_output = dynamic_output or (case_home / "dynamic_analysis")
-        reports_dir = dynamic_output / "reports"
-
-        candidates = []
-
-        dynamic_run_roots = [
-            dynamic_output / "dynamic_runs",
-            case_home / "dynamic_analysis" / "dynamic_runs",
-            case_home / "dynamic_runs",
-        ]
-
-        for root in dynamic_run_roots:
-            if root.exists():
-                candidates.extend(root.glob("*/metadata/dynamic_run_summary.json"))
-                candidates.extend(root.glob("*/dynamic_run_summary.json"))
-
-        candidates.extend(
-            [
-                dynamic_output / "metadata" / "dynamic_run_summary.json",
-                dynamic_output / "reports" / "dynamic_run_summary.json",
-                dynamic_output / "dynamic_run_summary.json",
-                case_home / "metadata" / "dynamic_run_summary.json",
-                case_home / "reports" / "dynamic_run_summary.json",
-                case_home / "dynamic_run_summary.json",
-                reports_dir / "dynamic_run_summary.json",
-            ]
-        )
-
-        found = self._latest_existing(candidates)
-        return found, candidates
+        candidates = rp.summary_candidates(case_home, dynamic_output)
+        return rp.latest_existing(candidates), candidates
 
     def _find_latest_dynamic_findings(self, case_home: Path, dynamic_output: Optional[Path] = None) -> tuple[Optional[Path], list[Path]]:
-        dynamic_output = dynamic_output or (case_home / "dynamic_analysis")
-        candidates = []
-
-        dynamic_run_roots = [
-            dynamic_output / "dynamic_runs",
-            case_home / "dynamic_analysis" / "dynamic_runs",
-            case_home / "dynamic_runs",
-        ]
-
-        for root in dynamic_run_roots:
-            if root.exists():
-                candidates.extend(root.glob("*/dynamic_findings.json"))
-                candidates.extend(root.glob("*/metadata/dynamic_findings.json"))
-
-        candidates.extend(
-            [
-                dynamic_output / "dynamic_findings.json",
-                dynamic_output / "metadata" / "dynamic_findings.json",
-                dynamic_output / "reports" / "dynamic_findings.json",
-                case_home / "dynamic_findings.json",
-                case_home / "metadata" / "dynamic_findings.json",
-                case_home / "reports" / "dynamic_findings.json",
-            ]
-        )
-
-        found = self._latest_existing(candidates)
-        return found, candidates
+        candidates = rp.findings_candidates(case_home, dynamic_output)
+        return rp.latest_existing(candidates), candidates
 
     def _write_case_metadata(self, case_home: Path, dynamic_output: Path, sample: Path):
         metadata = {
@@ -1064,8 +1016,13 @@ class DynamicAnalysisWindow(tk.Toplevel):
         # API tester both read their numbers off `StatTile`s; this panel spelt
         # the same thing out as prose rows, which is the difference a reader
         # notices before any of the wording.
+        #
+        # **The run's verdict, not its score.** The first tile was "Score": a
+        # bare number that means nothing without the band it belongs to, and
+        # the band itself was on no tile. 799 real runs ended without the
+        # window ever showing their verdict.
         metrics = [
-            ("Score", self.metric_score_var),
+            ("Verdict", self.metric_verdict_var),
             ("Processes", self.metric_process_var),
             ("Network Events", self.metric_network_var),
             ("File Writes", self.metric_filewrite_var),
@@ -1079,11 +1036,14 @@ class DynamicAnalysisWindow(tk.Toplevel):
             tiles.columnconfigure(col, weight=1, uniform="metric")
 
         for idx, (label, var) in enumerate(metrics):
-            StatTile(tiles, label, textvariable=var, parent_bg=T.SURFACE).grid(
+            tile = StatTile(tiles, label, textvariable=var, parent_bg=T.SURFACE)
+            tile.grid(
                 row=idx // 2, column=idx % 2, sticky="ew",
                 padx=(0 if idx % 2 == 0 else T.SPACE_SM, 0),
                 pady=(0 if idx < 2 else T.SPACE_SM, 0),
             )
+            if label == "Verdict":
+                self.verdict_tile = tile
 
         report_actions_card = Card(panel, parent_bg=T.SURFACE)
         report_actions_card.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(T.SPACE_MD, 0))
@@ -1117,46 +1077,18 @@ class DynamicAnalysisWindow(tk.Toplevel):
     # Progress
     # -------------------------------------------------------------------------
 
+    def _apply_step_states(self, states: Dict[str, str]) -> None:
+        for step, word in states.items():
+            self._set_step(step, 100, word)
+
     def _apply_telemetry_steps(self, summary: Dict):
-        """Reflect what telemetry actually ran, rather than assuming success.
+        """Every step's word from the run's own record, then the telemetry recap.
 
-        A tool that was switched off, or that is not installed, reports "n/a"
-        instead of "done" so the pipeline never overstates coverage.
+        **This used to judge telemetry only.** The other eight steps were
+        swept to "done" in `_on_done` whatever the record said; the judging is
+        `dynamic_analysis.run_progress.final_step_states` now, for all ten.
         """
-        requested = any(
-            (
-                summary.get("sysmon_enabled"),
-                summary.get("pcap_enabled"),
-                summary.get("fakenet_enabled"),
-                summary.get("memory_dump_enabled"),
-            )
-        )
-        if not requested:
-            self._set_step("Telemetry start", 100, "n/a")
-            self._set_step("Telemetry collect", 100, "n/a")
-            return
-
-        started = any(
-            (
-                summary.get("sysmon_enabled") and summary.get("sysmon_preflight", {}).get("available"),
-                summary.get("pcap_enabled") and summary.get("pcap_capture", {}).get("pcap_exists"),
-                summary.get("fakenet_enabled") and summary.get("fakenet_summary", {}).get("parsed"),
-                summary.get("memory_dump_enabled") and summary.get("memory_dump_start", {}).get("started"),
-            )
-        )
-        self._set_step("Telemetry start", 100, "done" if started else "missing tool")
-
-        collected = any(
-            (
-                summary.get("sysmon_collection", {}).get("success"),
-                summary.get("network_summary", {}).get("parsed"),
-                summary.get("fakenet_summary", {}).get("parsed"),
-                summary.get("memory_summary", {}).get("collected"),
-                summary.get("memory_yara_summary", {}).get("scanned"),
-            )
-        )
-        self._set_step("Telemetry collect", 100, "done" if collected else "n/a")
-
+        self._apply_step_states(rp.final_step_states(summary))
         self._log_telemetry_outcome(summary)
 
     def _log_telemetry_outcome(self, summary: Dict):
@@ -1625,20 +1557,7 @@ class DynamicAnalysisWindow(tk.Toplevel):
             w.destroy()
         self.step_vars.clear()
 
-        steps = [
-            "Pre-checks",
-            "Telemetry start",
-            "Procmon start",
-            "Sample execution",
-            "Procmon stop",
-            "Telemetry collect",
-            "Event parsing",
-            "Persistence diff",
-            "Findings summary",
-            "Report generation",
-        ]
-
-        for idx, step in enumerate(steps):
+        for idx, step in enumerate(rp.STEPS):
             ttk.Label(self.steps_frame, text=f"{step}:").grid(row=idx, column=0, sticky="w", pady=1)
             bar_var = tk.IntVar(value=0)
             ttk.Progressbar(
@@ -1670,14 +1589,11 @@ class DynamicAnalysisWindow(tk.Toplevel):
             self.overall_text.configure(text="0%")
             return
 
-        complete_statuses = {"done", "completed", "skipped", "n/a"}
-        completed = 0
-        for item in self.step_vars.values():
-            st = item["status"].cget("text").strip().lower()
-            if st in complete_statuses:
-                completed += 1
-
-        pct = int(round((completed / total) * 100))
+        # A step that ended in any resolved word -- "failed" and "did not
+        # load" included -- is finished. The bar measures progress through the
+        # run, and the step words say how each part went.
+        pct = rp.overall_percent(
+            item["status"].cget("text") for item in self.step_vars.values())
         self.progress_var.set(pct)
         self.overall_text.configure(text=f"{pct}%")
 
@@ -1719,6 +1635,32 @@ class DynamicAnalysisWindow(tk.Toplevel):
         ]
         self.summary_telemetry_var.set(" + ".join(enabled) if enabled else "Procmon only")
 
+    def _current_settings(self) -> Dict:
+        """The window's fields as `config.json` keys, which is also what
+        `run_config.build_config` reads -- so a run started here and one the
+        agent starts from the same saved settings get the same config."""
+        return {
+            "dynamic_timeout_seconds": int(self.timeout_var.get()),
+            "dynamic_procmon_enabled": bool(self.procmon_enabled_var.get()),
+            "dynamic_procmon_path": self.procmon_path_var.get().strip(),
+            "dynamic_procmon_config_path": self.procmon_config_var.get().strip(),
+            "dynamic_minimum_observation_seconds": int(self.minimum_observation_var.get()),
+            "dynamic_post_exit_observation_seconds": int(self.post_exit_observation_var.get()),
+            "dynamic_installer_observation_mode": bool(self.installer_observation_mode_var.get()),
+            "dynamic_adaptive_observation": bool(self.adaptive_observation_var.get()),
+            "dynamic_max_observation_seconds": int(self.max_observation_var.get()),
+            "dynamic_sysmon_enabled": bool(self.sysmon_enabled_var.get()),
+            "dynamic_pcap_enabled": bool(self.pcap_enabled_var.get()),
+            "dynamic_fakenet_enabled": bool(self.fakenet_enabled_var.get()),
+            "dynamic_fakenet_path": self.fakenet_path_var.get().strip(),
+            "dynamic_fakenet_config_path": self.fakenet_config_var.get().strip(),
+            "dynamic_memory_dump_enabled": bool(self.memory_dump_enabled_var.get()),
+            "dynamic_memory_dump_offsets": self.dump_offsets_var.get().strip(),
+            "dynamic_memory_dump_max_processes": int(self.dump_max_processes_var.get()),
+            "dynamic_memory_dump_spawn_redump_seconds": int(self.dump_redump_var.get()),
+            "dynamic_memory_yara_enabled": bool(self.memory_yara_enabled_var.get()),
+        }
+
     def _save_cfg(self):
         if not hasattr(self.app, "cfg") or not isinstance(self.app.cfg, dict):
             self.app.cfg = {}
@@ -1726,25 +1668,7 @@ class DynamicAnalysisWindow(tk.Toplevel):
         self.app.cfg["dynamic_case_dir"] = self.case_dir_var.get().strip()
         self.app.cfg["dynamic_case_dir_manual"] = bool(self._case_dir_manual)
         self.app.cfg["dynamic_output_dir"] = self.dynamic_output_dir_var.get().strip()
-        self.app.cfg["dynamic_timeout_seconds"] = int(self.timeout_var.get())
-        self.app.cfg["dynamic_procmon_enabled"] = bool(self.procmon_enabled_var.get())
-        self.app.cfg["dynamic_procmon_path"] = self.procmon_path_var.get().strip()
-        self.app.cfg["dynamic_procmon_config_path"] = self.procmon_config_var.get().strip()
-        self.app.cfg["dynamic_minimum_observation_seconds"] = int(self.minimum_observation_var.get())
-        self.app.cfg["dynamic_post_exit_observation_seconds"] = int(self.post_exit_observation_var.get())
-        self.app.cfg["dynamic_installer_observation_mode"] = bool(self.installer_observation_mode_var.get())
-        self.app.cfg["dynamic_adaptive_observation"] = bool(self.adaptive_observation_var.get())
-        self.app.cfg["dynamic_max_observation_seconds"] = int(self.max_observation_var.get())
-        self.app.cfg["dynamic_sysmon_enabled"] = bool(self.sysmon_enabled_var.get())
-        self.app.cfg["dynamic_pcap_enabled"] = bool(self.pcap_enabled_var.get())
-        self.app.cfg["dynamic_fakenet_enabled"] = bool(self.fakenet_enabled_var.get())
-        self.app.cfg["dynamic_fakenet_path"] = self.fakenet_path_var.get().strip()
-        self.app.cfg["dynamic_fakenet_config_path"] = self.fakenet_config_var.get().strip()
-        self.app.cfg["dynamic_memory_dump_enabled"] = bool(self.memory_dump_enabled_var.get())
-        self.app.cfg["dynamic_memory_dump_offsets"] = self.dump_offsets_var.get().strip()
-        self.app.cfg["dynamic_memory_dump_max_processes"] = int(self.dump_max_processes_var.get())
-        self.app.cfg["dynamic_memory_dump_spawn_redump_seconds"] = int(self.dump_redump_var.get())
-        self.app.cfg["dynamic_memory_yara_enabled"] = bool(self.memory_yara_enabled_var.get())
+        self.app.cfg.update(self._current_settings())
 
         config_path = self._project_root() / "config.json"
         config_path.write_text(json.dumps(self.app.cfg, indent=2), encoding="utf-8")
@@ -1901,11 +1825,8 @@ class DynamicAnalysisWindow(tk.Toplevel):
             self._save_cfg()
             
     def _safe_report_stem(self, sample_name: str) -> str:
-        stem = Path(sample_name or "").stem
-        stem = re.sub(r"[^A-Za-z0-9._-]+", "_", stem)
-        stem = stem.strip("._-")
-        return stem or "sample"
-    
+        return rp.report_stem(None, sample_name)
+
     def _short_display_path(self, path_value, keep_parts: int = 2) -> str:
         if not path_value:
             return "-"
@@ -1963,8 +1884,16 @@ class DynamicAnalysisWindow(tk.Toplevel):
             summary_path, summary_candidates = self._find_latest_dynamic_summary(case_home, dynamic_output)
             findings_path, findings_candidates = self._find_latest_dynamic_findings(case_home, dynamic_output)
 
-            sample_name = Path(self.sample_var.get().strip()).name
-            sample_stem = self._safe_report_stem(sample_name)
+            run_summary = None
+            if summary_path:
+                try:
+                    run_summary = json.loads(
+                        summary_path.read_text(encoding="utf-8", errors="replace"))
+                except (OSError, ValueError):
+                    run_summary = None
+            # Named after the run's own sample, not the field, which may have
+            # moved on to the next sample since this run finished.
+            sample_stem = rp.report_stem(run_summary, self.sample_var.get().strip())
 
             output_html = reports_dir / f"{sample_stem}_dynamic_report.html"
             compat_html = reports_dir / "dynamic_report.html"
@@ -2173,13 +2102,23 @@ class DynamicAnalysisWindow(tk.Toplevel):
             self.summary_status_var.set("Ready")
             return
     
-        procmon_path = Path(self.procmon_path_var.get().strip())
-        timeout_seconds = int(self.timeout_var.get())
-        procmon_config = self.procmon_config_var.get().strip()
-        
-        minimum_observation_seconds = int(self.minimum_observation_var.get())
-        post_exit_observation_seconds = int(self.post_exit_observation_var.get())
-        installer_observation_mode = bool(self.installer_observation_mode_var.get())
+        # **The same config the agent builds.** `run_config.build_config` was
+        # lifted out of this window on 16 Sep "so both sides share it", and the
+        # window never called it: it kept building its own dict, which had
+        # already drifted. A configured Procmon filter that no longer exists
+        # falls back to the packaged one there -- a missing `/LoadConfig` makes
+        # Procmon exit at once and capture nothing, which cost two detonations
+        # on 17 Sep -- and here it was passed straight through.
+        configured_procmon_config = self.procmon_config_var.get().strip()
+        config = build_config(sample, case_home, self._current_settings(),
+                              root=self._project_root())
+        config["case_dir"] = str(dynamic_output)
+        procmon_path = Path(config["procmon_path"])
+        timeout_seconds = int(config["timeout_seconds"])
+        procmon_config = config["procmon_config_path"]
+
+        minimum_observation_seconds = int(config["minimum_observation_seconds"])
+        post_exit_observation_seconds = int(config["post_exit_observation_seconds"])
 
         if not self._warn_if_observation_settings_conflict(
             timeout_seconds=timeout_seconds,
@@ -2205,36 +2144,9 @@ class DynamicAnalysisWindow(tk.Toplevel):
 
         self._write_case_metadata(case_home, dynamic_output, sample)
 
-        # Important:
-        # The orchestrator receives dynamic_output as its case_dir.
-        # That means dynamic_runs will now be created under:
-        # cases\<case>\dynamic_analysis\dynamic_runs\
-        config = {
-            "sample_path": str(sample),
-            "case_dir": str(dynamic_output),
-            "case_home_dir": str(case_home),
-            "timeout_seconds": timeout_seconds,
-            "minimum_observation_seconds": minimum_observation_seconds,
-            "post_exit_observation_seconds": post_exit_observation_seconds,
-            "installer_observation_mode": installer_observation_mode,
-            "adaptive_observation": bool(self.adaptive_observation_var.get()),
-            "max_observation_seconds": int(self.max_observation_var.get()),
-            "procmon_enabled": bool(self.procmon_enabled_var.get()),
-            "procmon_path": str(procmon_path),
-            "procmon_config_path": procmon_config,
-            "sysmon_enabled": bool(self.sysmon_enabled_var.get()),
-            "pcap_enabled": bool(self.pcap_enabled_var.get()),
-            "fakenet_enabled": bool(self.fakenet_enabled_var.get()),
-            "fakenet_path": self.fakenet_path_var.get().strip(),
-            "fakenet_config_path": self.fakenet_config_var.get().strip(),
-            "memory_dump_enabled": bool(self.memory_dump_enabled_var.get()),
-            "memory_yara_enabled": bool(self.memory_yara_enabled_var.get()),
-            # Blank offsets fall back to the run profile's defaults in the
-            # orchestrator, which parses the text.
-            "memory_dump_offsets": self.dump_offsets_var.get().strip(),
-            "memory_dump_max_processes": int(self.dump_max_processes_var.get()),
-            "memory_dump_spawn_redump_seconds": int(self.dump_redump_var.get()),
-        }
+        # The orchestrator receives dynamic_output as its case_dir, so runs
+        # land at cases\<case>\dynamic_analysis\dynamic_runs\ -- the
+        # `run_config.DYNAMIC_SUBDIR` that `combine` looks in.
 
         self._save_cfg()
         self._refresh_summary_from_inputs()
@@ -2247,7 +2159,10 @@ class DynamicAnalysisWindow(tk.Toplevel):
 
         self._set_step("Pre-checks", 100, "done")
         self._set_step("Telemetry start", 25, "running")
-        self._set_step("Procmon start", 25, "running")
+        if config["procmon_enabled"]:
+            self._set_step("Procmon start", 25, "running")
+        else:
+            self._set_step("Procmon start", 100, rp.SKIPPED)
 
         self.output.delete("1.0", "end")
         self.output.insert("end", "Starting dynamic analysis:\n")
@@ -2269,6 +2184,12 @@ class DynamicAnalysisWindow(tk.Toplevel):
         self.output.insert("end", f"  procmon_enabled={config['procmon_enabled']}\n")
         self.output.insert("end", f"  procmon_path={procmon_path}\n")
         self.output.insert("end", f"  procmon_config={procmon_config or '-'}\n")
+        if config["procmon_enabled"] and configured_procmon_config \
+                and configured_procmon_config != procmon_config:
+            self.output.insert(
+                "end",
+                f"  [note] the configured Procmon filter was not found, so the "
+                f"packaged one is used: {configured_procmon_config}\n")
         self.output.insert("end", f"  autorunsc_path={self._find_autorunsc_path() or 'not found'}\n")
         self.output.insert(
             "end",
@@ -2342,7 +2263,7 @@ class DynamicAnalysisWindow(tk.Toplevel):
                     0,
                     lambda err=str(e): (
                         messagebox.showerror("Not contained - run blocked", err),
-                        self._on_error("blocked: not contained"),
+                        self._on_error("blocked: not contained", blocked=True),
                     ),
                 )
             except Exception as e:
@@ -2353,28 +2274,28 @@ class DynamicAnalysisWindow(tk.Toplevel):
         self.worker_thread.start()
 
     def _on_done(self, summary: Dict):
-        self.app.latest_dynamic_result = summary if isinstance(summary, dict) else {}
+        summary = summary if isinstance(summary, dict) else {}
+        self.app.latest_dynamic_result = summary
 
-        self._set_step("Procmon start", 100, "done")
-        self._set_step("Sample execution", 100, "done")
-        self._set_step("Procmon stop", 100, "done")
-        self._set_step("Event parsing", 100, "done")
-        self._set_step("Persistence diff", 100, "done")
-        self._set_step("Findings summary", 100, "done")
-        self._set_step("Report generation", 100, "done")
+        # **Every step from the record.** This swept eight of the ten to
+        # "done" unconditionally -- including on the 19 real runs whose
+        # Procmon never started and the 38 whose sample's code never ran.
+        # `final_step_states` reads what the run says happened.
+        self._apply_telemetry_steps(summary)
 
-        self._apply_telemetry_steps(summary if isinstance(summary, dict) else {})
-
-        findings = summary.get("findings", {}) if isinstance(summary, dict) else {}
-        counts = findings.get("counts", {}) if isinstance(findings, dict) else {}
-
-        score = summary.get("score", summary.get("dynamic_score", 0)) if isinstance(summary, dict) else 0
-        self.metric_score_var.set(str(score))
-        self.metric_process_var.set(str(counts.get("process_creates", 0)))
-        self.metric_network_var.set(str(counts.get("network_events", 0)))
-        self.metric_filewrite_var.set(str(counts.get("file_write_events", 0)))
-        self.metric_suspicious_var.set(str(counts.get("suspicious_path_hits", 0)))
-        self.metric_persistence_var.set(str(counts.get("persistence_hits", 0)))
+        tiles = rp.findings_tiles(summary)
+        self.metric_verdict_var.set(tiles["Verdict"])
+        if self.verdict_tile is not None:
+            try:
+                fg, _bg = T.status_colors(tiles["band"] or tiles["Verdict"])
+                self.verdict_tile.set_value_color(fg)
+            except Exception:
+                pass
+        self.metric_process_var.set(tiles["Processes"])
+        self.metric_network_var.set(tiles["Network Events"])
+        self.metric_filewrite_var.set(tiles["File Writes"])
+        self.metric_suspicious_var.set(tiles["Suspicious Paths"])
+        self.metric_persistence_var.set(tiles["Persistence Hits"])
 
         self.run_btn.configure(state="normal")
         self.cancel_btn.configure(state="disabled")
@@ -2395,6 +2316,8 @@ class DynamicAnalysisWindow(tk.Toplevel):
                 self.summary_report_var.set(
                     self._short_display_path(html_path, keep_parts=2) if html_path and html_path.exists() else "-"
                 )
+                # Said once the report exists, not before it was written.
+                self._set_step("Report generation", 100, rp.report_state(html_path))
 
                 try:
                     # The run summary has already been written, so the combiner
@@ -2408,40 +2331,40 @@ class DynamicAnalysisWindow(tk.Toplevel):
                 if hasattr(self.app, "refresh_combined_score"):
                     self.app.refresh_combined_score(case_home)
             else:
+                self._set_step("Report generation", 100, rp.FAILED)
                 if hasattr(self.app, "refresh_combined_score"):
                     self.app.refresh_combined_score()
 
-            exit_code = summary.get("exit_code") if isinstance(summary, dict) else None
-
-            if isinstance(summary, dict) and summary.get("cancelled"):
-                messagebox.showwarning(
-                    "Cancelled",
-                    summary.get("cancellation_reason", "Dynamic analysis cancelled by analyst."),
-                    parent=self,
-                )
-            elif exit_code == 0:
-                messagebox.showinfo(
-                    "Completed",
-                    "Dynamic analysis completed successfully.",
-                    parent=self,
-                )
-            else:
-                messagebox.showwarning(
-                    "Completed",
-                    f"Dynamic analysis completed. Sample exited with code {exit_code}.",
-                    parent=self,
-                )
+            # **What the record says happened to the sample.** This said
+            # "Sample exited with code -1" for the 328 real runs whose sample
+            # had not exited, and "completed successfully" without saying
+            # what was found. `closing_message` reads `observation` and names
+            # the exit code.
+            kind, title, message = rp.closing_message(summary)
+            getattr(messagebox, kind)(title, message, parent=self)
 
         self.after(300, finalize_refresh)
 
-    def _on_error(self, err: str):
+    def _on_error(self, err: str, blocked: bool = False):
+        """The run raised instead of returning a summary.
+
+        **A refusal is not a failure.** The containment refusal has already
+        said so in its own dialog; following it with "Dynamic Analysis failed"
+        read the control working as a crash, which is the reading the refusal
+        exists to avoid. Steps in flight are marked failed (not run, when
+        blocked) and steps never reached say so -- this used to mark "Procmon
+        start" failed whatever had happened.
+        """
         self.run_btn.configure(state="normal")
         if self.cancel_btn is not None:
             self.cancel_btn.configure(state="disabled")
         self.status_var.set("Idle")
-        self.summary_status_var.set("Error")
-        self._set_step("Procmon start", 100, "failed")
-        messagebox.showerror("Dynamic Analysis failed", err, parent=self)
+        self.summary_status_var.set("Not contained" if blocked else "Error")
+        current = {step: item["status"].cget("text").strip().lower()
+                   for step, item in self.step_vars.items()}
+        self._apply_step_states(rp.error_step_states(current, blocked=blocked))
+        if not blocked:
+            messagebox.showerror("Dynamic Analysis failed", err, parent=self)
 
     def _drain_output(self):
         try:
