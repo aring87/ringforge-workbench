@@ -300,8 +300,9 @@ One module at a time, each closed in HANDOFF before the next starts:
         the Run path handed a sample over for execution here. One rule now,
         `containment.detonation_refusal`, refuses physical hardware and
         `warning` too. It refuses none of the 799 bench runs; used here, the
-        window stops at the gate and `ringforge detonate` exits 4. The next
-        guest smoke run must show `bench_profile.looks_like_vm: true`.
+        window stops at the gate and `ringforge detonate` exits 4. The guest
+        on `59768e3` reads `bench_profile.looks_like_vm: true`, and its
+        smoke run passed.
       * **One case folder per sample, agreed by the user:** the two windows
         split 637 of 1,618 real samples' halves into two folders. One rule
         now, `case_name_for` (first 15 + last 8 over 24 characters: no
