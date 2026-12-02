@@ -154,6 +154,38 @@ class VolumeCannotMoveABand(unittest.TestCase):
         self.assertEqual(result.severity, "Low")
 
 
+class LowSuspicionIsAMalwareWord(unittest.TestCase):
+    """Agreed 2 Dec: volume does not move a posture case's wording either.
+
+    A spec and an API test in one case read "No Weaknesses Found" each, with
+    context scores of 10 and 2, and "Low Suspicion" together.
+    """
+
+    def test_a_sample_with_volume_and_nothing_found_still_reads_it(self) -> None:
+        result = band([_cat("known_malware_signature", "static")], context_score=12)
+
+        self.assertEqual(result.domain, "malware")
+        self.assertEqual(result.verdict, "Low Suspicion")
+
+    def test_a_spec_and_an_api_with_volume_read_no_weaknesses_found(self) -> None:
+        result = band([_cat("unauthenticated_sensitive_endpoint", "spec"),
+                       _cat("plaintext_transport", "spec"),
+                       _cat("credential_disclosure", "api")], context_score=12)
+
+        self.assertEqual(result.domain, "posture")
+        self.assertEqual(result.band, "No Evidence")
+        self.assertEqual(result.score, 12)
+        self.assertEqual(result.severity, "Low")
+        self.assertEqual(result.verdict, "No Weaknesses Found")
+
+    def test_a_dark_collector_still_says_so_in_either_domain(self) -> None:
+        result = band([_cat("unauthenticated_sensitive_endpoint", "spec"),
+                       _cat("credential_disclosure", "api", collected=False)],
+                      context_score=12)
+
+        self.assertEqual(result.verdict, "No Findings, Coverage Incomplete")
+
+
 class WhatWasNotCollected(unittest.TestCase):
     def test_an_uncollected_category_is_unknown_not_absent(self) -> None:
         result = band([_cat("known_malware_signature", "static",

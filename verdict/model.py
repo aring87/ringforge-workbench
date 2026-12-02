@@ -544,7 +544,13 @@ def band(
             # disabled that reports "Clean Baseline" has said the one thing it
             # cannot know.
             verdict = "No Findings, Coverage Incomplete"
-        elif score > 10:
+        elif score > 10 and domain == "malware":
+            # **A malware word, so malware only** (agreed 2 Dec). A spec and
+            # an API test in one case each read "No Weaknesses Found" alone,
+            # with context scores of 10 and 2, and "Low Suspicion" together:
+            # 405 of 34,917 spec x API pairings, a suspicion neither raised.
+            # Context volume never moves a band; in the posture domain it
+            # does not move the wording either.
             verdict = "Low Suspicion"
         elif domain == "malware" and "dynamic" in modules_run:
             # **"Clean Baseline" is a claim about having watched it run.**

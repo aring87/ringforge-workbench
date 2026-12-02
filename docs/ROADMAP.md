@@ -402,7 +402,7 @@ One module at a time, each closed in HANDOFF before the next starts:
         the page.
       * HANDOFF, *Pick up here — 1 Dec, Unified Report closed*.
 - [x] Launcher / main window, plus `logon_capture.py`'s default path in
-      `scripts/`. **Closed 2 Dec; one proposal waits.**
+      `scripts/`. **Closed 2 Dec.**
       * **Used, not read:** the real launcher's methods driven over 1,709
         real case folders, before (`02704f6`) and after: every row selected,
         and handed to the Dynamic window and the Unified Report. The real
@@ -427,10 +427,11 @@ One module at a time, each closed in HANDOFF before the next starts:
         case verdict when they finish, as Static and Dynamic do. Run over
         the 822 real inputs, they leave 806 cases, all listed with their
         saved verdict and none "not combined yet".
-      * **Proposed, waiting:** a posture case where nothing was found reads
-        "Low Suspicion" when its context scores add past 10. That is 405 of
-        34,917 spec x API pairings, and in each both halves alone read "No
-        Weaknesses Found".
+      * **Found by that, agreed and made:** a posture case where nothing
+        was found no longer reads "Low Suspicion", a malware word, when its
+        context scores add past 10. 405 of 34,917 spec x API pairings and
+        1 of 2,515 real cases moved to "No Weaknesses Found"; nothing else
+        moved.
       * HANDOFF, *Pick up here — 2 Dec, Launcher closed*.
 
 ### Step 5 — after v1: replace the tools that cannot be redistributed

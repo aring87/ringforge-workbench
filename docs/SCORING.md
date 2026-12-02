@@ -534,6 +534,15 @@ The three verdicts that narrow `No Evidence` — `Benign / Clean Baseline`,
 overrides rather than bands, because they qualify *why* nothing fired without
 changing the fact that nothing did. A coverage gap is not evidence.
 
+**`Low Suspicion` is the malware domain's only (agreed 2 Dec).** It is the
+context score past 10, and in the posture domain it put a malware word on a
+case neither of whose modules had raised anything: a spec and an API test
+read "No Weaknesses Found" each, with context scores of 10 and 2, and "Low
+Suspicion" together. That was 405 of 34,917 spec x API pairings. A posture
+case with nothing found reads "No Weaknesses Found" whatever its volume, or
+"No Findings, Coverage Incomplete" when a collector was dark, as in either
+domain.
+
 **Phase 4a — the combiner. DONE, 24 Aug.** 38 tests across
 `verdict/tests/test_combine.py` and `static_triage_engine/tests/test_combine_case.py`.
 

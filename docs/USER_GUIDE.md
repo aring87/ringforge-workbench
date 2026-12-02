@@ -136,7 +136,7 @@ at, so the sentence changes to say so:
 | **No Indicators Found** | Collectors ran with full coverage and found nothing |
 | **No Findings, Coverage Incomplete** | Nothing fired, but a detector was dark. Not a clean bill of health |
 | **Benign / Clean Baseline** | Nothing found *and the sample was actually run*. Only available when dynamic analysis contributed |
-| **Low Suspicion** | Nothing crossed the bar, but enough accumulated to mention |
+| **Low Suspicion** | Nothing crossed the bar, but enough accumulated to mention. The malware question only: a spec or API case where nothing was found reads No Weaknesses Found however much it saw |
 | **Findings Not Scored** | Something was seen by a module whose false-positive rate is not calibrated, so it is reported without being scored |
 
 `Benign / Clean Baseline` is the strongest thing this tool will say, and it is
