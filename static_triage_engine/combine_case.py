@@ -351,6 +351,15 @@ def combine_case(
     if extension is not None:
         contributions["extension"] = extension
 
+    # --- Manual API Tester -------------------------------------------------
+    # Every request's record, pooled (agreed 1 Dec). Never read before: every
+    # case read "Insufficient Coverage" whatever the tester had found. A
+    # posture module, so beside a sample it is banded apart into `posture`.
+    from static_triage_engine.api_case import api_contribution
+    api = api_contribution(home)
+    if api is not None:
+        contributions["api"] = api
+
     dissent, dissent_detail = virustotal_dissent(loaded["summary"])
     result = combine(contributions, third_party_dissent=dissent,
                      dissent_detail=dissent_detail)

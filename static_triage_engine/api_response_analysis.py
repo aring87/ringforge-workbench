@@ -291,6 +291,40 @@ def api_verdict(analysis: Mapping[str, Any] | None) -> dict[str, Any]:
     }
 
 
+def pool_api_categories(
+    per_request: Sequence[tuple[Sequence[Category], int]],
+) -> tuple[list[Category], int]:
+    """One API's posture from every request made to it in a case.
+
+    **Agreed by the user, 1 Dec.** An API's posture is the sum of its
+    endpoints: a token leaked by `/login` is not undone by a clean `/health`
+    tested after it, and a case that kept only the latest request would say
+    whatever the last one happened to say. So each category is present if any
+    request showed it, emphatic if any request made it so, and collected if
+    any request got a response -- **one weakness counted once, however many
+    requests show it**, the model's rule for evidence everywhere else.
+    """
+    pooled: dict[str, Category] = {}
+    for cats, _context in per_request:
+        for c in cats:
+            seen = pooled.get(c.name)
+            if seen is None:
+                pooled[c.name] = c
+                continue
+            present = seen.present or c.present
+            details = [d for d in (seen.detail, c.detail) if d]
+            pooled[c.name] = Category(
+                name=c.name, module=c.module,
+                collected=seen.collected or c.collected,
+                present=present,
+                strong=(seen.strong and seen.present) or (c.strong and c.present),
+                detail="; ".join(dict.fromkeys(details)),
+                reason=(seen.reason or c.reason) if present else "",
+            )
+    context = min(MAX_CONTEXT_SCORE, sum(int(ctx or 0) for _cats, ctx in per_request))
+    return list(pooled.values()), context
+
+
 def api_categories(
     analysis: Mapping[str, Any] | None = None,
 ) -> tuple[list[Category], int]:

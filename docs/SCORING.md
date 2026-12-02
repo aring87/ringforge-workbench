@@ -510,6 +510,15 @@ unrelated store extension raised benign samples at Corroborated or stronger
 from 14.4% to 27.4%. `combine_case` reads extensions at all only since the same
 day. See HANDOFF, *Pick up here — 1 Dec late night, Browser Extension closed*.
 
+**The Manual API Tester reaches the case since 1 Dec too** (agreed by the user).
+Every completed request writes a redacted record carrying its categories, and
+`combine_case` pools them with `pool_api_categories`: a category is present if
+any request showed it, counted once however many did. An API's posture is the
+sum of its endpoints, so a clean request tested last does not undo a leak found
+earlier. The window and the export banner show this band in place of the worst
+finding's severity. See HANDOFF, *Pick up here — 1 Dec, last, Manual API Tester
+closed*.
+
 Three things follow, and each of them is a small win rather than a cost:
 
 - **Recommended next steps key on `(domain, band)`**, not on wording. "Contain

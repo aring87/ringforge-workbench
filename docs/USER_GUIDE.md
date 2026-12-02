@@ -116,6 +116,12 @@ hold both a sample and an API spec or API test, the sample's verdict comes
 from the sample alone, and the API's posture verdict is shown beside it, under
 "banded apart".
 
+**The Manual API Tester keeps every request.** Each request you send is saved
+to a case named after the API's host (unless you type a case name), redacted,
+and the case's verdict covers every request made to that API: a weakness one
+endpoint shows is not undone by a clean one tested after it. Save HTML Report
+is still how you keep the full, unredacted exchange.
+
 **A browser extension is its own subject too.** It gets a case named after it
 unless you type one, and in a case that also holds a sample, its verdict is
 shown beside the sample's rather than added to it. A sample's verdict pools

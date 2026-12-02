@@ -16,7 +16,8 @@ from static_triage_engine.api_redaction import (
     redact_fields,
     redact_findings,
 )
-from static_triage_engine.api_report import build_api_report, window_analysis_text
+from static_triage_engine.api_case import api_case_name, request_record, write_request_record
+from static_triage_engine.api_report import band_for_page, build_api_report, window_analysis_text
 from static_triage_engine.api_response_analysis import analyze_response, api_verdict
 from gui import theme as T
 from gui.components import Card, Checkbox, HeaderBar, RoundedButton, StatTile, card_title
@@ -33,6 +34,10 @@ try:
     import requests
 except Exception:
     requests = None
+
+#: Statuses the window shows before there is anything to analyse: a fresh or
+#: cleared form, and a request still on its way. Not "no response received".
+NOT_SENT = frozenset({"Waiting", "Sending...", "", "—"})
 
 
 class APIAnalysisWindow(tk.Toplevel):
@@ -175,6 +180,9 @@ class APIAnalysisWindow(tk.Toplevel):
         self.configure(bg=T.BG)
 
         self.latest_report_path: Path | None = None
+        # The last response's analysis, and the case record it was written to.
+        self.last_result: dict | None = None
+        self.last_case_record: Path | None = None
         self.brand_logo_img = None
         self._request_thread: threading.Thread | None = None
 
@@ -459,13 +467,17 @@ class APIAnalysisWindow(tk.Toplevel):
 
         summary = tk.Frame(outer, bg=T.SURFACE)
         summary.grid(row=0, column=0, sticky="ew", pady=(0, T.SPACE_MD))
-        for idx in range(4):
+        for idx in range(5):
             summary.columnconfigure(idx, weight=1)
 
-        self.status_card = self._build_summary_card(summary, 0, "Status", "Waiting")
-        self.time_card = self._build_summary_card(summary, 1, "Time", "—")
-        self.type_card = self._build_summary_card(summary, 2, "Type", "—")
-        self.size_card = self._build_summary_card(summary, 3, "Size", "—")
+        # The model's band for this response, first (agreed 1 Dec). The
+        # window had no verdict at all, only severity counts.
+        self.verdict_card = self._build_summary_card(summary, 0, "Verdict", "—")
+        self.verdict_value = self.verdict_card[1]
+        self.status_card = self._build_summary_card(summary, 1, "Status", "Waiting")
+        self.time_card = self._build_summary_card(summary, 2, "Time", "—")
+        self.type_card = self._build_summary_card(summary, 3, "Type", "—")
+        self.size_card = self._build_summary_card(summary, 4, "Size", "—")
 
         self.status_value = self.status_card[1]
         self.time_value = self.time_card[1]
@@ -705,19 +717,30 @@ class APIAnalysisWindow(tk.Toplevel):
         body = self._get_text(self.response_body_text)
         raw = self._get_text(self.response_raw_text)
 
-        analysis = self._analyze_response(
-            method=method,
-            url=url,
-            status=status,
-            content_type=content_type,
-            headers=headers,
-            body=body,
-            raw=raw,
-            elapsed=elapsed,
-            size=size,
-        )
+        verdict_value = getattr(self, "verdict_value", None)
+        if status in NOT_SENT:
+            # Nothing sent yet, or on its way: not "no response received".
+            self._set_text(self.response_analysis_text,
+                           "Sending..." if status == "Sending..." else "No request has been sent yet.")
+            if verdict_value is not None:
+                verdict_value.configure(text="—")
+            self.last_result = None
+            return
 
-        self._set_text(self.response_analysis_text, analysis)
+        result = analyze_response(method=method, url=url, status=status,
+                                  response_headers=headers, body=body or raw)
+        verdict = band_for_page(result, status)
+        self.last_result = result
+        self._set_text(self.response_analysis_text, window_analysis_text(
+            result, method=method, url=url, status=status, elapsed=elapsed,
+            content_type=content_type, size=size, error=body or raw, verdict=verdict))
+        if verdict_value is not None:
+            verdict_value.configure(text=verdict["verdict"])
+            try:
+                fg, _bg = T.status_colors(verdict["severity"])
+                verdict_value.configure(fg=fg)
+            except Exception:
+                pass
 
     def _escape_html(self, value: str) -> str:
         return value.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;")
@@ -736,60 +759,39 @@ class APIAnalysisWindow(tk.Toplevel):
 
         Expected structure:
             cases\<case_name>\api_analysis\
-                manual_api_latest.json
-                manual_api_latest.html
-        """
-        project_root = app_root()
+                requests\<time>_<METHOD>_<path>.json   (one per request)
+                manual_api_latest.json / .html          (Save HTML Report)
 
-        case_root = project_root / "cases"
-        case_name = ""
+        **After the API's host, unless a case name was typed** (agreed 1 Dec),
+        by `api_case.api_case_name`, the rule the spec and the extension use.
+        The main window's case field follows the loaded sample, so a test went
+        into the sample's case; and `case_dir_detected` -- whatever case
+        another window last touched -- was checked first and overrode even a
+        typed name. It is not consulted now.
+        """
+        case_root = app_root() / "cases"
+        case_field = sample = ""
 
         app = getattr(self, "master", None)
-
         if app is not None:
-            case_root_var = getattr(app, "case_root_var", None)
-            if case_root_var is not None:
+            for attr, setter in (("case_root_var", "root"), ("case_var", "case"), ("sample_var", "sample")):
+                var = getattr(app, attr, None)
+                if var is None:
+                    continue
                 try:
-                    raw_case_root = case_root_var.get().strip()
-                    if raw_case_root:
-                        case_root = Path(raw_case_root)
+                    value = var.get().strip()
                 except Exception:
-                    pass
+                    continue
+                if setter == "root" and value:
+                    case_root = Path(value)
+                elif setter == "case":
+                    case_field = value
+                elif setter == "sample":
+                    sample = value
 
-            case_var = getattr(app, "case_var", None)
-            if case_var is not None:
-                try:
-                    case_name = case_var.get().strip()
-                except Exception:
-                    case_name = ""
-
-            sample_var = getattr(app, "sample_var", None)
-            if not case_name and sample_var is not None:
-                try:
-                    sample_path = sample_var.get().strip()
-                    if sample_path:
-                        case_name = Path(sample_path).stem
-                except Exception:
-                    pass
-
-            detected = getattr(app, "case_dir_detected", None)
-            if detected:
-                try:
-                    detected_path = Path(detected)
-                    if detected_path.name in {"static_analysis", "dynamic_analysis", "spec_analysis", "api_analysis", "extension_analysis"}:
-                        return detected_path.parent
-                    return detected_path
-                except Exception:
-                    pass
-
-        if not case_name:
-            case_name = "api_case"
-
-        safe_case_name = "".join(c if c.isalnum() or c in ("-", "_", ".") else "_" for c in case_name).strip("._")
-        if not safe_case_name:
-            safe_case_name = "api_case"
-
-        return case_root / safe_case_name
+        name = api_case_name(case_field, sample, self.url_var.get())
+        safe = "".join(c if c.isalnum() or c in ("-", "_", ".", " ") else "_" for c in name).strip("._ ")
+        return case_root / (safe or "api_case")
         
     def _refresh_active_case_display(self) -> None:
         try:
@@ -1132,6 +1134,7 @@ class APIAnalysisWindow(tk.Toplevel):
             raw=raw_text,
             ok=True,
         )
+        self._record_request_in_case()
 
     def _apply_response_error(self, message: str) -> None:
         self._update_response_ui(
@@ -1144,6 +1147,41 @@ class APIAnalysisWindow(tk.Toplevel):
             raw=message,
             ok=False,
         )
+        self._record_request_in_case()
+
+    def _record_request_in_case(self) -> None:
+        """Every completed request into the case, redacted (agreed 1 Dec).
+
+        The case was written only by Save HTML Report, so a test that was sent
+        and read but never exported left nothing in it. A request that got no
+        response is recorded too: it is a test that happened, and it bands
+        "Insufficient Coverage" rather than vanishing.
+        """
+        status = self.status_value.cget("text")
+        result = getattr(self, "last_result", None)
+        if status in NOT_SENT or result is None:
+            return
+        try:
+            record = request_record(
+                method=self.method_var.get().strip().upper(),
+                url=self.url_var.get().strip(),
+                status=status,
+                elapsed=self.time_value.cget("text"),
+                content_type=self.type_value.cget("text"),
+                size=self.size_value.cget("text"),
+                request_headers=self._get_text(self.headers_text),
+                request_body=self._get_text(self.body_text),
+                response_headers=self._get_text(self.response_headers_text),
+                response_body=self._get_text(self.response_body_text),
+                result=result,
+            )
+            self.last_case_record = write_request_record(self._get_active_case_dir(), record)
+            self._refresh_active_case_display()
+        except Exception as e:
+            self.last_case_record = None
+            current = self._get_text(self.response_analysis_text)
+            self._set_text(self.response_analysis_text,
+                           f"{current}\n\nCould not write this request to the case: {e}")
 
     def _update_response_ui(self, status: str, elapsed: str, content_type: str, size: str, body: str, headers: str, raw: str, ok: bool) -> None:
         self.status_value.configure(text=status)

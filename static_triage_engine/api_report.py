@@ -98,9 +98,35 @@ def verdict_for(counts: Mapping[str, int],
     return "No findings", "sev-none"
 
 
+def band_for_page(analysis: Mapping[str, Any] | None, status: Any) -> dict[str, Any]:
+    """The model's band for the page and the window (agreed 1 Dec).
+
+    **The banner was the worst finding's severity** -- "Low &middot; 2
+    finding(s)" -- and `api_categories`, the model's own reading, was used
+    nowhere in the product. On 34 of the 108 recorded responses the banner
+    said Low or Medium where the model says "No Weaknesses Found": a `404`
+    carrying `nginx/1.10` reads like a finding, and is not one the model
+    counts. The severities stay, finding by finding, in the body.
+
+    Whether a response came back is read from the page's status, as the rest
+    of the page does; a request that got none bands "Insufficient Coverage".
+    """
+    from static_triage_engine.api_response_analysis import api_verdict
+
+    if no_response(status):
+        return api_verdict(None)
+    basis = dict(analysis or {})
+    try:
+        basis.setdefault("status_code", int(str(status).strip().split()[0]))
+    except (ValueError, IndexError):
+        basis.setdefault("status_code", 0)
+    return api_verdict(basis)
+
+
 def window_analysis_text(result: Mapping[str, Any], *, method: str = "", url: str = "",
                          status: str = "", elapsed: str = "", content_type: str = "",
-                         size: str = "", error: str = "") -> str:
+                         size: str = "", error: str = "",
+                         verdict: Mapping[str, Any] | None = None) -> str:
     """The window's Analysis tab, as text.
 
     **A request that never completed says so.** The checks used to run over
@@ -121,6 +147,8 @@ def window_analysis_text(result: Mapping[str, Any], *, method: str = "", url: st
         f"Size: {size or '-'}",
         "",
     ]
+    if verdict:
+        out += [f"Verdict: {verdict.get('verdict', '-')} ({verdict.get('band', '-')})", ""]
     if no_response(status):
         out += [
             "No response was received, so nothing was checked.",
@@ -341,7 +369,9 @@ def build_api_report(
 ) -> str:
     """One exported page for one request/response pair."""
     analysis = analysis or {"findings": [], "counts": {}}
-    verdict, verdict_class = verdict_for(analysis.get("counts") or {}, status)
+    # The model's band, not the worst severity (agreed 1 Dec): `band_for_page`.
+    decided = band_for_page(analysis, status)
+    verdict, verdict_class = decided["verdict"], severity_class_for_label(decided["severity"])
 
     exchange = f"""
     <section class="card">

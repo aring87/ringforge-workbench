@@ -184,7 +184,9 @@ class ARequestThatNeverCompleted(unittest.TestCase):
                       "counts": {"Info": 1}})
 
     def test_the_banner_does_not_report_a_finding_count(self) -> None:
-        self.assertIn('<div class="verdict sev-med">No response received</div>',
+        # The banner is the model's band since 1 Dec (agreed by the user):
+        # nothing received is nothing collected.
+        self.assertIn('<div class="verdict sev-med">Insufficient Coverage</div>',
                       self._failed())
 
     def test_the_status_chip_is_not_the_clean_one(self) -> None:
@@ -212,7 +214,20 @@ class ARequestThatNeverCompleted(unittest.TestCase):
         html = _report()
 
         self.assertNotIn("No response was received", html)
-        self.assertIn('<div class="verdict sev-none">No findings</div>', html)
+        # The model's band, not "No findings" (agreed 1 Dec).
+        self.assertIn('<div class="verdict sev-low">No Weaknesses Found</div>', html)
+
+    def test_the_banner_is_the_band_not_the_worst_severity(self) -> None:
+        # A 404 carrying a versioned Server header: one Low finding, which the
+        # model does not count. It read "Low · 2 finding(s)".
+        from static_triage_engine.api_response_analysis import analyze_response
+
+        analysis = analyze_response(url="https://api.example.test/x", status=404,
+                                    response_headers="Server: nginx/1.10.3", body="")
+        html = _report(status="404", analysis=analysis)
+        self.assertIn(">Needs Review</div>", html)
+        self.assertNotIn("finding(s)</div>", html)
+        self.assertIn('<span class="badge sev-low">Low', html)  # the body keeps the severity
 
     def test_every_status_family_still_reads(self) -> None:
         for status, expected in (("200 OK", "sev-none"), ("301", "sev-low"),

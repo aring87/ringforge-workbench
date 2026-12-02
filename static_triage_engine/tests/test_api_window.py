@@ -151,10 +151,12 @@ class TheWindowsOwnMethods(unittest.TestCase):
          self.aw.filedialog, self.aw.webbrowser) = self._saved
         shutil.rmtree(self.root, ignore_errors=True)
 
-    def _window(self):
+    def _window(self, case="api-case", sample="", detected=None):
         W = self.aw.APIAnalysisWindow
-        app = types.SimpleNamespace(case_var=_Var("api-case"), sample_var=_Var(""),
+        app = types.SimpleNamespace(case_var=_Var(case), sample_var=_Var(sample),
                                     case_root_var=_Var(str(self.root / "cases")))
+        if detected:
+            app.case_dir_detected = detected
         w = types.SimpleNamespace(master=app, latest_report_path=None, _request_thread=None)
         for name, value in (("method_var", "GET"), ("url_var", ""), ("upload_file_var", ""),
                             ("file_field_var", "file"), ("verify_ssl_var", True), ("timeout_var", 60),
@@ -167,6 +169,8 @@ class TheWindowsOwnMethods(unittest.TestCase):
             setattr(w, name, _Text())
         w.response_notebook = types.SimpleNamespace(select=lambda *a: None)
         w.body_tab = w.analysis_tab = w.headers_tab = w.raw_tab = object()
+        w.verdict_value = _Label()
+        w.last_result = w.last_case_record = None
         w.after = lambda _ms, fn: fn()
         for name, attr in vars(W).items():
             if callable(attr) and not name.startswith("__") and not name.startswith("_build") \
@@ -210,6 +214,121 @@ class TheWindowsOwnMethods(unittest.TestCase):
         saved = (self.root / "cases" / "api-case" / "api_analysis" / "manual_api_latest.json").read_text(encoding="utf-8")
         self.assertNotIn("abcd1234efgh5678", saved)
         self.assertIn("api_key=[REDACTED]", saved)
+
+    # --- agreed by the user, 1 Dec -------------------------------------------
+
+    def _send(self, w, url, method="GET"):
+        w.method_var.set(method)
+        w.url_var.set(url)
+        w.send_request()
+
+    def _records(self, case):
+        folder = self.root / "cases" / case / "api_analysis" / "requests"
+        return sorted(folder.glob("*.json")) if folder.is_dir() else []
+
+    def test_every_completed_request_is_recorded_redacted_without_an_export(self) -> None:
+        from static_triage_engine.combine_case import combine_case
+
+        w = self._window()
+        self._send(w, "https://api.example.test/v1/session")
+        records = self._records("api-case")
+        self.assertEqual(len(records), 1)
+        text = records[0].read_text(encoding="utf-8")
+        self.assertNotIn("abcdefghijklmnop", text)
+        self.assertNotIn("sid=1", text)
+        case = combine_case(self.root / "cases" / "api-case", write_output=False)
+        self.assertEqual(case["modules_run"], ["api"])
+        # The window's Verdict tile, the record and the case say the same thing.
+        self.assertEqual(w.verdict_value.text, "Multiple Weaknesses")
+        self.assertEqual(json.loads(text)["verdict"]["verdict"], "Multiple Weaknesses")
+        self.assertEqual(case["verdict"], "Multiple Weaknesses")
+        self.assertIn("Verdict: Multiple Weaknesses", w.response_analysis_text.content)
+
+    def test_what_the_analyst_sent_is_redacted_in_the_record_too(self) -> None:
+        w = self._window()
+        w.headers_text.content = '{"Authorization": "Bearer sent-token-1234567890"}'
+        w.body_text.content = '{"user": "ann", "password": "hunter2-sent"}'
+        self._send(w, "https://api.example.test/v1/session", method="POST")
+        text = self._records("api-case")[0].read_text(encoding="utf-8")
+        self.assertNotIn("sent-token-1234567890", text)
+        self.assertNotIn("hunter2-sent", text)
+
+    def test_the_case_pools_its_requests_and_counts_a_weakness_once(self) -> None:
+        from static_triage_engine.combine_case import combine_case
+
+        class Clean(_Response):
+            headers = {"Content-Type": "application/json"}
+            text = '{"status": "ok"}'
+            content = text.encode()
+
+        responses = {"/v1/session": _Response(), "/v1/session2": _Response(), "/v1/health": Clean()}
+        self.aw.requests = types.SimpleNamespace(
+            request=lambda method, url, **k: responses[url.split("api.example.test")[1]])
+        w = self._window()
+        for path in ("/v1/session", "/v1/session2", "/v1/health"):
+            self._send(w, "https://api.example.test" + path)
+        self.assertEqual(len(self._records("api-case")), 3)
+        case = combine_case(self.root / "cases" / "api-case", write_output=False)
+        names = [e["name"] for e in case["evidence"]]
+        self.assertEqual(names.count("credential_disclosure"), 1)
+        # The clean /health last does not undo /session.
+        self.assertNotEqual(case["verdict"], "No Weaknesses Found")
+
+    def test_a_request_with_no_response_is_recorded_as_not_collected(self) -> None:
+        from static_triage_engine.combine_case import combine_case
+
+        w = self._window()
+        self._send(w, "https://does-not-resolve.example.invalid/")
+        self.assertEqual(len(self._records("api-case")), 1)
+        case = combine_case(self.root / "cases" / "api-case", write_output=False)
+        self.assertEqual(case["verdict"], "Insufficient Coverage")
+
+    def test_the_case_is_named_after_the_host_unless_typed(self) -> None:
+        from static_triage_engine.run_progress import case_name_for
+
+        sample = "C:/samples/default-browser-agent_f17f02d7.exe"
+        derived = case_name_for("default-browser-agent_f17f02d7")
+        w = self._window(case=derived, sample=sample)
+        self._send(w, "https://api.example.test/v1/session")
+        self.assertEqual(len(self._records("api.example.test")), 1)
+        self.assertEqual(self._records(derived), [])
+
+    def test_another_windows_case_never_overrides_a_typed_one(self) -> None:
+        elsewhere = self.root / "cases" / "some-spec-case"
+        (elsewhere / "spec_analysis").mkdir(parents=True)
+        w = self._window(case="my-api-case", detected=str(elsewhere / "spec_analysis"))
+        self._send(w, "https://api.example.test/v1/session")
+        self.assertEqual(len(self._records("my-api-case")), 1)
+        self.assertFalse((elsewhere / "api_analysis").exists())
+
+    def test_beside_a_sample_it_is_banded_apart(self) -> None:
+        from static_triage_engine.combine_case import combine_case
+
+        w = self._window(case="Incident 42")
+        self._send(w, "https://api.example.test/v1/session")
+        (self.root / "cases" / "Incident 42" / "summary.json").write_text(
+            json.dumps({"overall_score": 0, "verdict": "No Indicators Found"}), encoding="utf-8")
+        case = combine_case(self.root / "cases" / "Incident 42", write_output=False)
+        self.assertEqual(case["banded_apart"], ["api"])
+        self.assertEqual(case["posture"]["verdict"], "Multiple Weaknesses")
+        self.assertNotIn("api", {e["module"] for e in case["evidence"]})
+
+    def test_a_cleared_form_says_nothing_was_sent_and_writes_nothing(self) -> None:
+        w = self._window()
+        w.clear_form = types.MethodType(self.aw.APIAnalysisWindow._update_response_ui, w)
+        w._update_response_ui("Waiting", "—", "—", "—", "", "", "", False)
+        self.assertEqual(w.response_analysis_text.content, "No request has been sent yet.")
+        self.assertFalse((self.root / "cases").exists())
+
+    def test_an_export_from_before_the_verdict_is_not_guessed_at(self) -> None:
+        from static_triage_engine.combine_case import combine_case
+
+        old = self.root / "cases" / "old" / "api_analysis"
+        old.mkdir(parents=True)
+        (old / "manual_api_latest.json").write_text(json.dumps({"analysis": "[High] text only"}),
+                                                    encoding="utf-8")
+        case = combine_case(self.root / "cases" / "old", write_output=False)
+        self.assertEqual(case["modules_run"], [])
 
     def test_open_case_api_folder_creates_nothing(self) -> None:
         w = self._window()
