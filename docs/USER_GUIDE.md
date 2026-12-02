@@ -211,6 +211,20 @@ access, remote code loading, and obfuscation.
 Pools every module that ran on a case and bands it **once**, so you get a
 single verdict rather than five. This is what you show someone else.
 
+- **Scan and Generate Report combine the case as it stands** and save the
+  verdict to `combined_verdict.json`. A Spec, Extension or API case gets
+  its own verdict this way, since those windows do not save one. The status
+  line says when the saved verdict changed (for example, after a rule
+  change).
+- **Nothing is written to a folder where no module has run**, so picking the
+  wrong folder leaves it untouched.
+- **A spec, extension or API test inside a sample's case is shown beside the
+  sample's verdict, banded on its own.** It doesn't count towards the sample's
+  verdict.
+- **"How the sample ran"** says how the dynamic run launched the sample. That
+  is directly, or as a DLL hosted by `rundll32` at a named export or DllMain
+  only. It also says how the run ended and how long it was watched.
+
 ---
 
 ## Static analysis, step by step
@@ -323,7 +337,8 @@ Everything lands in a case folder beside the executable:
 ```text
 cases\<case name>\
     summary.json                 the static result
-    combined_verdict.json        the pooled verdict, if you combined
+    combined_verdict.json        the pooled verdict: saved by a Static or Dynamic
+                                 run, `ringforge combine`, or the Unified Report
     static_analysis\             hashes, metadata, strings, YARA, capa output
     dynamic_analysis\            Procmon capture, events, Sysmon, packets,
                                  memory dumps, persistence diff, HTML report

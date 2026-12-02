@@ -7,6 +7,7 @@ from pathlib import Path
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 from dynamic_analysis.run_progress import run_facts
+from static_triage_engine.combine_case import case_home, combine_case, write_verdict
 from static_triage_engine.verdict_report import render_verdict_report
 from gui import theme as T
 from gui.components import Card, HeaderBar, RoundedButton, ScrolledText, StatTile, card_title
@@ -89,6 +90,11 @@ class UnifiedReportWindow(tk.Toplevel):
         self.case_dir = None
         self.output_report_path = None
         self.detected_artifacts = {}
+        # The case combined from what it holds, at the last Scan or Generate.
+        self.case_verdict = None
+        self.combine_note = ""
+        # (case folder, the verdict saved in it when this window first opened it)
+        self.opened_with = (None, None)
 
         self.case_path_var = tk.StringVar(value="")
         self.status_var = tk.StringVar(value="Ready")
@@ -276,8 +282,10 @@ class UnifiedReportWindow(tk.Toplevel):
         If user browses directly into static_analysis or dynamic_analysis,
         normalize back to the shared case-home folder.
         """
-        if path.name in {"static_analysis", "dynamic_analysis", "spec_analysis", "api_analysis", "extension_analysis"}:
-            return path.parent
+        # The combiner's own list, so the case this window shows is the case
+        # it combines: `browser_extension_analysis` was missing here.
+        if case_home(path) != path:
+            return case_home(path)
 
         # If user picks a specific dynamic run folder, walk back to case home:
         # cases\<case>\dynamic_analysis\dynamic_runs\<run_id>
@@ -323,7 +331,65 @@ class UnifiedReportWindow(tk.Toplevel):
         return load_summary(self.case_dir, "Browser Extension Analysis")
 
     def _combined_summary(self) -> dict | None:
+        if self.case_verdict is not None:
+            return self.case_verdict
         return load_summary(self.case_dir, "Case Verdict")
+
+    def _recombine(self, case_dir: Path) -> None:
+        """Combine the case from what it holds now, and save it.
+
+        **The report showed a saved verdict, not the case.** It read
+        `combined_verdict.json`, which the Static and Dynamic windows, the CLI
+        and a rescore write, and the Spec, Extension and API windows never
+        did. So all 822 spec, extension and API cases measured on 1 Dec read
+        "Insufficient Coverage" on the page with the old points score on the
+        tile, a sample's case never showed its spec or extension banded apart,
+        and 12 sweep cases still showed a verdict the static rules no longer
+        give. Combining here is what those windows and `ringforge combine` do.
+
+        **Saved only when a module ran,** so a folder picked by mistake is not
+        left holding a verdict file. Where nothing in the folder combines and
+        a saved verdict exists, the saved one is shown and nothing is written.
+        """
+        before = load_summary(case_dir, "Case Verdict")
+        # The change is told against what the case held when it was opened
+        # here: Generate combines again after Scan saved, and found no change.
+        if self.opened_with[0] != case_dir:
+            self.opened_with = (case_dir, before.get("verdict")
+                                if isinstance(before, dict) else None)
+        self.case_verdict = None
+        try:
+            verdict = combine_case(case_dir, write_output=False)
+        except Exception as exc:
+            messagebox.showwarning(
+                "Unified Report",
+                f"Could not combine this case, so the verdict saved in it is "
+                f"shown, if there is one:\n{exc}")
+            self.combine_note = "case not combined; showing the saved verdict"
+            return
+
+        if not verdict.get("modules_run"):
+            if isinstance(before, dict) and before.get("verdict"):
+                self.combine_note = ("nothing in this folder combines; "
+                                     "showing the saved verdict")
+                return
+            self.case_verdict = verdict
+            self.combine_note = "no module has run in this folder"
+            return
+
+        self.case_verdict = verdict
+        try:
+            write_verdict(case_dir, verdict)
+        except OSError as exc:
+            messagebox.showwarning("Unified Report",
+                                   f"Could not save the case verdict:\n{exc}")
+            self.combine_note = "case combined, not saved"
+            return
+        was = self.opened_with[1]
+        now = verdict.get("verdict")
+        self.combine_note = (f"case verdict combined and saved: was {was}, now {now}"
+                             if was and was != now
+                             else "case verdict combined and saved")
 
 
     # These three moved to `verdict/case_summary.py`, where they can be
@@ -361,9 +427,16 @@ class UnifiedReportWindow(tk.Toplevel):
             messagebox.showerror("Unified Report", f"Folder not found:\n{case_dir}")
             return
 
+        self._load_case(case_dir)
+
+    def _load_case(self, case_dir: Path) -> None:
+        """Combine the case, then show it: tile, modules, findings, how it ran."""
         self.case_dir = case_dir
         self.case_path_var.set(str(case_dir))
         self.case_name_var.set(case_dir.name)
+
+        # Before detection, so the verdict file it saves is found and read.
+        self._recombine(case_dir)
 
         artifacts = self._detect_artifacts(case_dir)
         self.detected_artifacts = artifacts
@@ -425,7 +498,7 @@ class UnifiedReportWindow(tk.Toplevel):
 
         self._set_text(self.artifacts_text, "\n".join(artifact_lines) if artifact_lines else "No artifacts detected.")
         self._set_text(self.summary_text, "\n".join(summary_lines) if summary_lines else "Nothing found yet.")
-        self.status_var.set(f"Scanned case folder: {case_dir}")
+        self.status_var.set(f"Scanned case folder: {case_dir} ({self.combine_note})")
         self._bring_to_front()
 
     def _generate_report(self):
@@ -433,6 +506,9 @@ class UnifiedReportWindow(tk.Toplevel):
             self._scan_case_dir()
             if self.case_dir is None:
                 return
+        else:
+            # The case as it stands now: a run may have finished since Scan.
+            self._load_case(self.case_dir)
 
         findings = self._build_detailed_findings()
 
@@ -476,6 +552,10 @@ class UnifiedReportWindow(tk.Toplevel):
                 static_score = subscores.get("static")
                 dynamic_score = subscores.get("dynamic")
                 spec_score = subscores.get("spec")
+                # The combiner's, when it combined them; the old display
+                # scores below only for a case it could not.
+                extension_score = subscores.get("extension")
+                api_score = subscores.get("api")
             else:
                 static_score = combined_summary.get("static_score")
                 dynamic_score = combined_summary.get("dynamic_score")
@@ -495,12 +575,14 @@ class UnifiedReportWindow(tk.Toplevel):
                 spec_score = derived_spec_score
         
         api_findings = findings.get("api", [])
-        if api_findings:
+        if api_score is None and api_findings:
             api_score = "Present"
 
         extension_summary = self._latest_extension_summary()
 
-        if isinstance(extension_summary, dict):
+        if extension_score is not None:
+            pass
+        elif isinstance(extension_summary, dict):
             derived_extension_score, _derived_extension_verdict = self._derive_extension_score_and_verdict(extension_summary)
             extension_score = derived_extension_score if derived_extension_score is not None else "Present"
         else:
@@ -550,7 +632,7 @@ class UnifiedReportWindow(tk.Toplevel):
             if len(html_text) > 12000:
                 preview += "\n\n[Preview truncated]"
             self._set_text(self.preview_text, preview)
-            self.status_var.set(f"Unified report created: {html_path}")
+            self.status_var.set(f"Unified report created: {html_path} ({self.combine_note})")
             self._bring_to_front()
         except Exception as e:
             messagebox.showerror("Unified Report", f"Could not generate report:\n{e}")

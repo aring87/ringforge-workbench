@@ -392,15 +392,26 @@ def combine_case(
     }
 
     if write_output:
-        payload = json.dumps(result, indent=2)
-        (home / VERDICT_FILENAME).write_text(payload, encoding="utf-8",
-                                             errors="replace")
-        metadata = home / "metadata"
-        metadata.mkdir(parents=True, exist_ok=True)
-        (metadata / VERDICT_FILENAME).write_text(payload, encoding="utf-8",
-                                                 errors="replace")
+        write_verdict(home, result)
 
     return result
+
+
+def write_verdict(case_dir: str | Path, verdict: dict[str, Any]) -> None:
+    """Save a case verdict in both places a reader looks for it.
+
+    Separate from `combine_case` so a caller can combine first and decide
+    whether to save: the Unified Report saves only when a module ran, since a
+    folder picked by mistake must not be left holding a verdict file.
+    """
+    home = case_home(case_dir)
+    payload = json.dumps(verdict, indent=2)
+    (home / VERDICT_FILENAME).write_text(payload, encoding="utf-8",
+                                         errors="replace")
+    metadata = home / "metadata"
+    metadata.mkdir(parents=True, exist_ok=True)
+    (metadata / VERDICT_FILENAME).write_text(payload, encoding="utf-8",
+                                             errors="replace")
 
 
 # ---------------------------------------------------------------------------
