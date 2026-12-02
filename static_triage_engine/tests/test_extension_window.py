@@ -348,6 +348,51 @@ class TheWindowsOwnMethods(unittest.TestCase):
         self.assertEqual(w.name_var.get(), "Page Helper")
         self.assertEqual(self.dialogs, [])
 
+    # --- agreed by the user, 2 Dec -------------------------------------------
+    #
+    # Every extension case was listed in the launcher as "not combined yet":
+    # this window never saved a case verdict, and only the Unified Report did.
+
+    def _saved_verdict(self, case="ext-case"):
+        path = self.cases / case / "combined_verdict.json"
+        return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else None
+
+    def test_an_analysis_saves_the_case_verdict_the_launcher_lists(self) -> None:
+        from verdict.saved_cases import saved_case
+
+        w = self._window()
+        self._analyse(w, _write_extension(self.root / "good"))
+        saved = self._saved_verdict()
+        self.assertIsNotNone(saved)
+        self.assertEqual(saved["verdict"], w.risk_verdict_var.get())
+        self.assertEqual(saved["modules_run"], ["extension"])
+        self.assertTrue((self.cases / "ext-case" / "metadata" / "combined_verdict.json").is_file())
+        self.assertEqual(saved_case(self.cases / "ext-case")["verdict"], saved["verdict"])
+        self.assertTrue(w.status_var.get().endswith(f"; case verdict saved: {saved['verdict']}"))
+
+    def test_a_failed_analysis_saves_no_verdict(self) -> None:
+        broken = _write_extension(self.root / "broken")
+        (broken / "manifest.json").write_text('{"name": ', encoding="utf-8")
+        w = self._window()
+        self._analyse(w, broken)
+        self.assertIsNone(self._saved_verdict())
+
+    def test_beside_a_sample_the_saved_headline_stays_the_samples(self) -> None:
+        from static_triage_engine.combine_case import combine_case
+
+        case = self.cases / "Incident 42"
+        case.mkdir(parents=True)
+        (case / "summary.json").write_text(
+            json.dumps({"overall_score": 0, "verdict": "No Indicators Found"}), encoding="utf-8")
+        before = combine_case(case, write_output=False)["verdict"]
+        w = self._window(case="Incident 42")
+        self._analyse(w, _write_extension(self.root / "good"))
+
+        saved = self._saved_verdict("Incident 42")
+        self.assertEqual(saved["verdict"], before)
+        self.assertEqual(saved["banded_apart"], ["extension"])
+        self.assertEqual(saved["extension"]["verdict"], w.risk_verdict_var.get())
+
 
 if __name__ == "__main__":
     unittest.main()

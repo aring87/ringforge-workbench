@@ -24,6 +24,7 @@ except Exception:
 
 from gui.api_window import APIAnalysisWindow
 from static_triage_engine.api_spec_analysis import analyze_api_spec as engine_analyze_api_spec
+from static_triage_engine.combine_case import save_case_verdict
 from static_triage_engine.spec_report import (
     WINDOW_TILES,
     build_spec_report,
@@ -624,8 +625,12 @@ class SpecAnalysisWindow(tk.Toplevel):
             self._show(view)
             self._save_report_files(result)
             self.app.case_dir_detected = spec_dir.parent
+            # The case verdict, saved as the Static and Dynamic windows save
+            # theirs (agreed 2 Dec): the launcher listed every spec case as
+            # "not combined yet" until it was opened in the Unified Report.
+            saved = save_case_verdict(spec_dir.parent)
             # Which case it went into, now that it is not the main window's.
-            self.status_var.set(f"{view['status']} -- case {spec_dir.parent.name}")
+            self.status_var.set(f"{view['status']} -- case {spec_dir.parent.name}; {saved}")
 
             if result.get("returncode") != 0:
                 messagebox.showerror(

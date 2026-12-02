@@ -52,7 +52,7 @@ What remains is the polish pass and the docs, not new detectors.
    as droppers.
 3. **Every open measurement is closed.** It either has a result or is
    written down as a known limit with its reason (`f306`, the voids).
-4. **Every module has had its second polish pass** (step 4).
+4. **Every module has had its second polish pass** (step 4). **Met 2 Dec.**
 5. **The docs describe what is actually there**: `USER_GUIDE.md`,
    `SCORING.md` and `INSTALL.md` checked against the v1 build, and a
    tagged release.
@@ -401,8 +401,8 @@ One module at a time, each closed in HANDOFF before the next starts:
         never write: all 822 of those cases read "Insufficient Coverage" on
         the page.
       * HANDOFF, *Pick up here — 1 Dec, Unified Report closed*.
-- [ ] Launcher / main window, plus `logon_capture.py`'s default path in
-      `scripts/`. **2 Dec: the window is done; one proposal waits.**
+- [x] Launcher / main window, plus `logon_capture.py`'s default path in
+      `scripts/`. **Closed 2 Dec; one proposal waits.**
       * **Used, not read:** the real launcher's methods driven over 1,709
         real case folders, before (`02704f6`) and after: every row selected,
         and handed to the Dynamic window and the Unified Report. The real
@@ -423,10 +423,15 @@ One module at a time, each closed in HANDOFF before the next starts:
           tiles were cut off: both pages scroll now.
         * `logon_capture.arm` registers nothing for a script that is not
           there.
-      * **Proposed, waiting:** the Spec, Extension and API windows save the
-        case verdict at the end of a run, as Static and Dynamic do. Until
-        then, those 822 cases read "not combined yet" in the launcher.
-      * HANDOFF, *Pick up here — 2 Dec, Launcher*.
+      * **Agreed and made:** the Spec, Extension and API windows save the
+        case verdict when they finish, as Static and Dynamic do. Run over
+        the 822 real inputs, they leave 806 cases, all listed with their
+        saved verdict and none "not combined yet".
+      * **Proposed, waiting:** a posture case where nothing was found reads
+        "Low Suspicion" when its context scores add past 10. That is 405 of
+        34,917 spec x API pairings, and in each both halves alone read "No
+        Weaknesses Found".
+      * HANDOFF, *Pick up here — 2 Dec, Launcher closed*.
 
 ### Step 5 — after v1: replace the tools that cannot be redistributed
 

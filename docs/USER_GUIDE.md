@@ -178,7 +178,9 @@ folder, and **Unified Report** pools them.
   each module recorded: every dynamic run, the static summary, the spec, the
   extension, and the newest API request.
 - **"not combined yet"** means no case verdict has been saved in that folder.
-  Select the case and open **Unified Report**, which combines and saves it.
+  Every module saves one when it finishes, so this is a case made before
+  2 Dec by the Spec, Extension or API window, or a folder no module finished
+  in. Select the case and open **Unified Report**, which combines and saves it.
 - **Red marks a run whose sample never ran** (Windows could not load it), and a
   static run that stopped before writing its summary.
 - **"still running at the end"** is not a failure. The sample was still running
@@ -232,10 +234,10 @@ Pools every module that ran on a case and bands it **once**, so you get a
 single verdict rather than five. This is what you show someone else.
 
 - **Scan and Generate Report combine the case as it stands** and save the
-  verdict to `combined_verdict.json`. A Spec, Extension or API case gets
-  its own verdict this way, since those windows do not save one. The status
-  line says when the saved verdict changed (for example, after a rule
-  change).
+  verdict to `combined_verdict.json`. Every module's window saves it too
+  when it finishes, so this matters for a case saved before a rule change,
+  or a Spec, Extension or API case made before 2 Dec. The status line says
+  when the saved verdict changed.
 - **Nothing is written to a folder where no module has run**, so picking the
   wrong folder leaves it untouched.
 - **A spec, extension or API test inside a sample's case is shown beside the
@@ -357,8 +359,9 @@ Everything lands in a case folder beside the executable:
 ```text
 cases\<case name>\
     summary.json                 the static result
-    combined_verdict.json        the pooled verdict: saved by a Static or Dynamic
-                                 run, `ringforge combine`, or the Unified Report
+    combined_verdict.json        the pooled verdict: saved by every module's window
+                                 when it finishes, `ringforge combine`, and the
+                                 Unified Report
     static_analysis\             hashes, metadata, strings, YARA, capa output
     dynamic_analysis\            Procmon capture, events, Sysmon, packets,
                                  memory dumps, persistence diff, HTML report

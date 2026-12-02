@@ -10,6 +10,7 @@ from tkinter import filedialog, messagebox, ttk
 from static_triage_engine.extension_analysis import analyze_extension
 from static_triage_engine.extension_report import build_extension_report
 from static_triage_engine.run_progress import subject_case_name
+from static_triage_engine.combine_case import save_case_verdict
 from static_triage_engine.extension_source import (
     export_record,
     find_manifest,
@@ -64,6 +65,8 @@ class ExtensionAnalysisWindow(tk.Toplevel):
         # `analyze_extension`'s whole answer for the extension on screen; what
         # is saved is built from it, not copied off the screen.
         self.current_result = None
+        # What saving the case verdict said, for the status line.
+        self.case_verdict_note = ""
 
         self.source_var = tk.StringVar(value="")
         self.status_var = tk.StringVar(value="Ready")
@@ -658,7 +661,8 @@ class ExtensionAnalysisWindow(tk.Toplevel):
             self._populate_manifest_text(manifest)
             self._save_latest_to_case()
 
-            self.status_var.set(f"Analyzed: {source_path}")
+            note = self.case_verdict_note
+            self.status_var.set(f"Analyzed: {source_path}" + (f"; {note}" if note else ""))
             self._bring_to_front()
         except Exception as e:
             self._show_failure(str(e))
@@ -828,6 +832,7 @@ class ExtensionAnalysisWindow(tk.Toplevel):
         self._preview_file(selected_rel)
         
     def _save_latest_to_case(self):
+        self.case_verdict_note = ""
         if not self.current_manifest:
             return
 
@@ -862,6 +867,11 @@ class ExtensionAnalysisWindow(tk.Toplevel):
             self.parent.latest_extension_result = data
         except Exception:
             pass
+
+        # The case verdict, saved as the Static and Dynamic windows save
+        # theirs (agreed 2 Dec): the launcher listed every extension case as
+        # "not combined yet" until it was opened in the Unified Report.
+        self.case_verdict_note = save_case_verdict(report_dir.parent)
 
         return latest_json, latest_html
         

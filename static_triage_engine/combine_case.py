@@ -414,6 +414,33 @@ def write_verdict(case_dir: str | Path, verdict: dict[str, Any]) -> None:
                                              errors="replace")
 
 
+def save_case_verdict(case_dir: str | Path) -> str:
+    """Combine a case and save its verdict, for a window that just wrote to it.
+
+    **The Spec, Extension and API windows never saved one** (agreed 2 Dec).
+    The Static and Dynamic windows, `ringforge combine`, a rescore and the
+    Unified Report did, so the 822 spec, extension and API cases measured on
+    1 Dec listed in the launcher as "not combined yet" until someone opened
+    them in the Unified Report. Each of those windows calls this once its
+    result is on disk.
+
+    Saved only when a module ran, as the Unified Report does. Never raises: the
+    window's own result is already written, and a case verdict that could not
+    be saved is said in the returned note rather than failing the run.
+    """
+    try:
+        verdict = combine_case(case_dir, write_output=False)
+    except Exception as exc:  # noqa: BLE001 -- said, not raised; see above
+        return f"case verdict not saved: {exc}"
+    if not verdict.get("modules_run"):
+        return "case verdict not saved: nothing in the case combines"
+    try:
+        write_verdict(case_dir, verdict)
+    except OSError as exc:
+        return f"case verdict not saved: {exc}"
+    return f"case verdict saved: {verdict.get('verdict')}"
+
+
 # ---------------------------------------------------------------------------
 # The static module's own verdict
 # ---------------------------------------------------------------------------

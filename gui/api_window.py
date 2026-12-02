@@ -17,6 +17,7 @@ from static_triage_engine.api_redaction import (
     redact_findings,
 )
 from static_triage_engine.api_case import api_case_name, request_record, write_request_record
+from static_triage_engine.combine_case import save_case_verdict
 from static_triage_engine.api_report import band_for_page, build_api_report, window_analysis_text
 from static_triage_engine.api_response_analysis import analyze_response, api_verdict
 from gui import theme as T
@@ -195,6 +196,8 @@ class APIAnalysisWindow(tk.Toplevel):
         self.preset_var = tk.StringVar(value="HTTPBin GET Test")
         self.redact_report_var = tk.BooleanVar(value=True)
         self.active_case_var = tk.StringVar(value="-")
+        # What saving the case verdict said after the last request.
+        self.case_verdict_var = tk.StringVar(value="")
 
         self._configure_styles()
         self._build_ui()
@@ -373,6 +376,9 @@ class APIAnalysisWindow(tk.Toplevel):
             command=self.open_case_api_folder,
             variant="secondary",
         ).grid(row=0, column=1, sticky="e", padx=(10, 0))
+
+        ttk.Label(case_row, textvariable=self.case_verdict_var,
+                  style="Muted.TLabel").grid(row=1, column=0, columnspan=2, sticky="w")
 
     def _build_request_editors(self, parent: tk.Misc) -> None:
         card = Card(parent, parent_bg=T.BG)
@@ -1175,10 +1181,16 @@ class APIAnalysisWindow(tk.Toplevel):
                 response_body=self._get_text(self.response_body_text),
                 result=result,
             )
-            self.last_case_record = write_request_record(self._get_active_case_dir(), record)
+            case_dir = self._get_active_case_dir()
+            self.last_case_record = write_request_record(case_dir, record)
             self._refresh_active_case_display()
+            # The case verdict, saved as the Static and Dynamic windows save
+            # theirs (agreed 2 Dec): the launcher listed every API case as
+            # "not combined yet" until it was opened in the Unified Report.
+            self.case_verdict_var.set(save_case_verdict(case_dir))
         except Exception as e:
             self.last_case_record = None
+            self.case_verdict_var.set("")
             current = self._get_text(self.response_analysis_text)
             self._set_text(self.response_analysis_text,
                            f"{current}\n\nCould not write this request to the case: {e}")

@@ -160,7 +160,8 @@ class TheWindowsOwnMethods(unittest.TestCase):
         w = types.SimpleNamespace(master=app, latest_report_path=None, _request_thread=None)
         for name, value in (("method_var", "GET"), ("url_var", ""), ("upload_file_var", ""),
                             ("file_field_var", "file"), ("verify_ssl_var", True), ("timeout_var", 60),
-                            ("preset_var", ""), ("redact_report_var", True), ("active_case_var", "-")):
+                            ("preset_var", ""), ("redact_report_var", True), ("active_case_var", "-"),
+                            ("case_verdict_var", "")):
             setattr(w, name, _Var(value))
         for name in ("status_value", "time_value", "type_value", "size_value"):
             setattr(w, name, _Label())
@@ -335,6 +336,73 @@ class TheWindowsOwnMethods(unittest.TestCase):
         w.open_case_api_folder()
         self.assertFalse((self.root / "cases").exists())
         self.assertEqual(self.dialogs[-1][0], "info")
+
+    # --- agreed by the user, 2 Dec -------------------------------------------
+    #
+    # Every API case was listed in the launcher as "not combined yet": this
+    # window never saved a case verdict, and only the Unified Report did.
+
+    def _saved_verdict(self, case="api-case"):
+        path = self.root / "cases" / case / "combined_verdict.json"
+        return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else None
+
+    def test_each_request_saves_the_case_verdict_the_launcher_lists(self) -> None:
+        from verdict.saved_cases import saved_case
+
+        w = self._window()
+        self._send(w, "https://api.example.test/v1/session")
+        saved = self._saved_verdict()
+        self.assertEqual(saved["verdict"], "Multiple Weaknesses")
+        self.assertTrue((self.root / "cases" / "api-case" / "metadata" / "combined_verdict.json").is_file())
+        self.assertEqual(saved_case(self.root / "cases" / "api-case")["verdict"], "Multiple Weaknesses")
+        self.assertEqual(w.case_verdict_var.get(), "case verdict saved: Multiple Weaknesses")
+
+    def test_the_saved_verdict_is_the_pool_after_every_request(self) -> None:
+        from static_triage_engine.combine_case import combine_case
+
+        class Clean(_Response):
+            headers = {"Content-Type": "application/json"}
+            text = '{"status": "ok"}'
+            content = text.encode()
+
+        self.aw.requests = types.SimpleNamespace(
+            request=lambda method, url, **k: Clean() if url.endswith("/health") else _Response())
+        w = self._window()
+        self._send(w, "https://api.example.test/v1/health")
+        self.assertEqual(self._saved_verdict()["verdict"], "No Weaknesses Found")
+        self._send(w, "https://api.example.test/v1/session")
+        self._send(w, "https://api.example.test/v1/health")
+        fresh = combine_case(self.root / "cases" / "api-case", write_output=False)
+        self.assertEqual(self._saved_verdict()["verdict"], fresh["verdict"])
+        self.assertNotEqual(fresh["verdict"], "No Weaknesses Found")
+
+    def test_a_request_with_no_response_saves_insufficient_coverage(self) -> None:
+        w = self._window()
+        self._send(w, "https://does-not-resolve.example.invalid/")
+        self.assertEqual(self._saved_verdict()["verdict"], "Insufficient Coverage")
+
+    def test_beside_a_sample_the_saved_headline_stays_the_samples(self) -> None:
+        from static_triage_engine.combine_case import combine_case
+
+        case = self.root / "cases" / "Incident 42"
+        case.mkdir(parents=True)
+        (case / "summary.json").write_text(
+            json.dumps({"overall_score": 0, "verdict": "No Indicators Found"}), encoding="utf-8")
+        before = combine_case(case, write_output=False)["verdict"]
+        w = self._window(case="Incident 42")
+        self._send(w, "https://api.example.test/v1/session")
+
+        saved = self._saved_verdict("Incident 42")
+        self.assertEqual(saved["verdict"], before)
+        self.assertEqual(saved["banded_apart"], ["api"])
+        self.assertEqual(saved["posture"]["verdict"], "Multiple Weaknesses")
+
+    def test_a_cleared_form_saves_no_verdict(self) -> None:
+        w = self._window()
+        w._update_response_ui("Waiting", "—", "—", "—", "", "", "", False)
+        w._record_request_in_case()
+        self.assertFalse((self.root / "cases").exists())
+        self.assertEqual(w.case_verdict_var.get(), "")
 
 
 if __name__ == "__main__":

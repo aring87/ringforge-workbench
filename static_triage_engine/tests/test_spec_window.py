@@ -282,7 +282,7 @@ class TheWindowsOwnMethods(unittest.TestCase):
 
         self.assertEqual(sorted(p.name for p in (self.cases / sample_case).iterdir()), [])
         self.assertEqual(Path(w.last_spec_dir).parent.name, "admin-api")
-        self.assertTrue(w.status_var.get().endswith("-- case admin-api"))
+        self.assertIn("-- case admin-api;", w.status_var.get())
 
     def test_a_refused_or_missing_file_creates_no_folder(self) -> None:
         notes = self.root / "notes.txt"
@@ -328,6 +328,52 @@ class TheWindowsOwnMethods(unittest.TestCase):
                             .read_text(encoding="utf-8"))
         self.assertEqual(stored["source_url"], f"{base}/petstore.json")
         self.assertIn("Downloaded From", Path(w.last_html_report).read_text(encoding="utf-8"))
+
+    # --- agreed by the user, 2 Dec -------------------------------------------
+    #
+    # Every spec case was listed in the launcher as "not combined yet": this
+    # window never saved a case verdict, and only the Unified Report made one.
+
+    def _saved_verdict(self, case="spec-case"):
+        path = self.cases / case / "combined_verdict.json"
+        return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else None
+
+    def test_a_parse_saves_the_case_verdict_the_launcher_lists(self) -> None:
+        from verdict.saved_cases import saved_case
+
+        w = self._window()
+        self._analyse(w, PETSTORE)
+        saved = self._saved_verdict()
+        self.assertIsNotNone(saved)
+        fresh = combine_case(self.cases / "spec-case", write_output=False)
+        self.assertEqual(saved["verdict"], fresh["verdict"])
+        self.assertEqual(saved["verdict"], w.tile_vars["Verdict"].get())
+        self.assertTrue((self.cases / "spec-case" / "metadata" / "combined_verdict.json").is_file())
+        self.assertEqual(saved_case(self.cases / "spec-case")["verdict"], saved["verdict"])
+        self.assertTrue(w.status_var.get().endswith(f"; case verdict saved: {saved['verdict']}"))
+
+    def test_the_next_parse_saves_over_it(self) -> None:
+        w = self._window()
+        self._analyse(w, PETSTORE)
+        self.assertNotEqual(self._saved_verdict()["verdict"], "Insufficient Coverage")
+        bad = self.root / "saved_page.json"
+        bad.write_text("<!doctype html><h1>404</h1>", encoding="utf-8")
+        self._analyse(w, bad)
+        self.assertEqual(self._saved_verdict()["verdict"], "Insufficient Coverage")
+
+    def test_beside_a_sample_the_saved_headline_stays_the_samples(self) -> None:
+        case = self.cases / "Incident 42"
+        case.mkdir(parents=True)
+        (case / "summary.json").write_text(
+            json.dumps({"overall_score": 0, "verdict": "No Indicators Found"}), encoding="utf-8")
+        before = combine_case(case, write_output=False)["verdict"]
+        w = self._window(case="Incident 42")
+        self._analyse(w, PETSTORE)
+
+        saved = self._saved_verdict("Incident 42")
+        self.assertEqual(saved["verdict"], before)
+        self.assertEqual(saved["banded_apart"], ["spec"])
+        self.assertEqual(saved["posture"]["verdict"], w.tile_vars["Verdict"].get())
 
 
 if __name__ == "__main__":

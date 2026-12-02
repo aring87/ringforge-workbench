@@ -17,6 +17,7 @@ from static_triage_engine.combine_case import (
     case_home,
     combine_case,
     load_case,
+    save_case_verdict,
     virustotal_dissent,
 )
 
@@ -241,6 +242,43 @@ class TheVerdictIsWrittenBesideTheOldOne(unittest.TestCase):
 
         written = json.loads((home / VERDICT_FILENAME).read_text())
         self.assertEqual(written["score_model"], "corroboration-v1")
+
+
+class AWindowSavesTheCaseVerdict(unittest.TestCase):
+    """`save_case_verdict`, which the Spec, Extension and API windows call (2 Dec)."""
+
+    def test_it_saves_what_a_combine_gives_and_says_so(self) -> None:
+        home = _case(**_clean_static())
+        note = save_case_verdict(home)
+        written = json.loads((home / VERDICT_FILENAME).read_text())
+        self.assertEqual(written["verdict"], combine_case(home, write_output=False)["verdict"])
+        self.assertTrue((home / "metadata" / VERDICT_FILENAME).exists())
+        self.assertEqual(note, f"case verdict saved: {written['verdict']}")
+
+    def test_a_folder_where_nothing_ran_is_left_as_it_was(self) -> None:
+        home = Path(tempfile.mkdtemp()) / "case"
+        home.mkdir()
+        note = save_case_verdict(home)
+        self.assertEqual(list(home.iterdir()), [])
+        self.assertIn("not saved", note)
+        missing = home.parent / "missing"
+        save_case_verdict(missing)
+        self.assertFalse(missing.exists())
+
+    def test_a_failure_is_said_not_raised(self) -> None:
+        import static_triage_engine.combine_case as cc
+        from unittest import mock
+
+        home = _case(**_clean_static())
+
+        def refuse(*_a, **_k):
+            raise PermissionError("read-only folder")
+
+        with mock.patch.object(cc, "write_verdict", refuse):
+            self.assertEqual(save_case_verdict(home), "case verdict not saved: read-only folder")
+        with mock.patch.object(cc, "combine_case", lambda *a, **k: {}["x"]):
+            self.assertTrue(save_case_verdict(home).startswith("case verdict not saved:"))
+        self.assertFalse((home / VERDICT_FILENAME).exists())
 
 
 if __name__ == "__main__":

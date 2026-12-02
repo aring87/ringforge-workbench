@@ -346,6 +346,8 @@ class UnifiedReportWindow(tk.Toplevel):
         tile, a sample's case never showed its spec or extension banded apart,
         and 12 sweep cases still showed a verdict the static rules no longer
         give. Combining here is what those windows and `ringforge combine` do.
+        (Those three windows save one too since 2 Dec; this still matters for
+        a case saved before a rule change, or made before then.)
 
         **Saved only when a module ran,** so a folder picked by mistake is not
         left holding a verdict file. Where nothing in the folder combines and
