@@ -3829,7 +3829,16 @@ moved onto that commit; no release had been published from the old one.
 
 **All five items of ROADMAP's *The end, defined* hold: v1 is done.** Next
 is Step 5, replacing Procmon, Autorunsc and Npcap, after v1 by the 10 Nov
-decision. The "Seen, not done" list below is still open.
+decision. The "Seen, not done" list below is still open, except the Dynamic
+window.
+
+**After the release: the Dynamic window scrolls** (on `main`, not in
+v1.13.0). At its minimum size, 1120x720 here, Output and Findings Summary got
+1 px each, and the cards under the settings ran past the window's bottom
+edge (`dynamic-before-min.png`). Its page is a `ScrollPage` now. It is 1,773
+px tall at that size, and no card gets less than it asks for
+(`dynamic-after-min.png`, `dynamic_min.py`). A test in `test_layout.py`
+checks every card at the minimum size; it fails 6 ways on the old window.
 
 The rest of this section is how it got there.
 

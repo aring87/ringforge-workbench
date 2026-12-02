@@ -202,7 +202,7 @@ they analyse. The case's sample is handed to Dynamic Analysis only if it is on
 this machine; a run in the guest records the guest's path.
 
 If the window is shorter than the page, the page scrolls instead of shrinking
-the table. The Static Analysis window scrolls the same way.
+the table. The Static, Dynamic and Spec Analysis windows scroll the same way.
 
 ### Static Analysis — what is this file?
 

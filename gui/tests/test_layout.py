@@ -242,6 +242,42 @@ class ThePagesScrollInsteadOfSqueezing(unittest.TestCase):
         self.assertGreaterEqual(app.launcher_frame.test_tree.winfo_height(), 200)
         self.assertTrue(app.launcher_page.overflows())
 
+    def test_the_dynamic_windows_cards_keep_their_height(self) -> None:
+        # At its minimum size (1120x720 on the bench) Output and Findings
+        # Summary got 1 px each and the cards under the settings ran past the
+        # window's bottom edge (2 Dec). Opened as the launcher's card opens it.
+        from unittest import mock
+
+        import gui.startup_app as S
+        from gui.components import Card
+
+        cases = Path(tempfile.mkdtemp(prefix="ringforge-dynamic-layout-"))
+        self.addCleanup(shutil.rmtree, cases, True)
+        try:
+            with mock.patch.object(S.StartupApp, "_show_splash", lambda self: None):
+                app = S.StartupApp()
+        except tk.TclError as error:  # no display to draw on
+            self.skipTest(f"Tk is not available: {error}")
+        self.addCleanup(app.destroy)
+        app.case_root_var.set(str(cases))
+        app._show_launcher()
+        app.open_dynamic_analysis()
+        win = app.dynamic_window
+        self._at_minimum(win)
+
+        def cards(widget):
+            for child in widget.winfo_children():
+                if isinstance(child, Card):
+                    yield child
+                yield from cards(child)
+
+        found = list(cards(win))
+        self.assertGreaterEqual(len(found), 8)
+        for card in found:
+            with self.subTest(card=str(card)):
+                self.assertGreaterEqual(card.winfo_height(), card.winfo_reqheight())
+        self.assertTrue(win.page.overflows())
+
     def test_a_short_page_still_fills_the_window(self) -> None:
         from gui.components import ScrollPage
 

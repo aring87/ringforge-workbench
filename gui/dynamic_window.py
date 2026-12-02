@@ -45,7 +45,7 @@ from static_triage_engine.combine_case import combine_case
 from static_triage_engine.run_progress import CASE_NAME_MAX, case_name_for
 from ringforge.resources import app_root, asset, procmon_configs_dir
 from gui import theme as T
-from gui.components import Card, Checkbox, HeaderBar, RoundedButton, StatTile, card_title
+from gui.components import Card, Checkbox, HeaderBar, RoundedButton, ScrollPage, StatTile, card_title
 from static_triage_engine.proc import no_window
 
 
@@ -623,7 +623,15 @@ class DynamicAnalysisWindow(tk.Toplevel):
         compact = bool(getattr(self, "_compact_ui", False))
         outer = {"padx": 6 if compact else 10, "pady": 3 if compact else 6}
 
-        self._build_top_banner(outer)
+        # **A page that scrolls rather than cutting off** (2 Dec), as the
+        # launcher, Static and Spec windows do. At its minimum size (1120x720
+        # here) Output and Findings Summary got 1 px each, and the cards below
+        # the settings ran past the window's bottom edge.
+        self.page = ScrollPage(self, bg=T.BG)
+        self.page.pack(fill="both", expand=True)
+        page = self.page.inner
+
+        self._build_top_banner(outer, page)
 
         # Containment banner. Hidden unless the guest is armed, and impossible
         # to miss when it is not: a run was detonated with a live network path
@@ -633,7 +641,7 @@ class DynamicAnalysisWindow(tk.Toplevel):
         # A tk.Label rather than ttk, because a solid fill across the full
         # width is the point and ttk styling makes that fight the theme.
         self.armed_banner = tk.Label(
-            self,
+            page,
             text="",
             bg=T.DANGER_FILL,
             fg=T.TEXT_ON_ACCENT,
@@ -643,7 +651,7 @@ class DynamicAnalysisWindow(tk.Toplevel):
             pady=7,
         )
 
-        frm = ttk.Frame(self)
+        frm = ttk.Frame(page)
         frm.pack(fill="both", expand=True, **outer)
         frm.columnconfigure(0, weight=1)
         # Kept so the banner can be packed above it on demand: re-packing a
@@ -817,12 +825,12 @@ class DynamicAnalysisWindow(tk.Toplevel):
         self._build_output_section(left_bottom)
         self._build_findings_summary_section(right_bottom)
 
-    def _build_top_banner(self, outer) -> None:
+    def _build_top_banner(self, outer, parent=None) -> None:
         """Branded page header, shared with every other workbench window."""
         logo_path = asset("anvil.png")
 
         header = HeaderBar(
-            self,
+            parent if parent is not None else self,
             "RingForge",
             subtitle="Dynamic Analysis",
             description=(
