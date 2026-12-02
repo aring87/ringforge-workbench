@@ -16,8 +16,8 @@ from static_triage_engine.api_redaction import (
     redact_fields,
     redact_findings,
 )
-from static_triage_engine.api_report import build_api_report
-from static_triage_engine.api_response_analysis import analyze_response
+from static_triage_engine.api_report import build_api_report, window_analysis_text
+from static_triage_engine.api_response_analysis import analyze_response, api_verdict
 from gui import theme as T
 from gui.components import Card, Checkbox, HeaderBar, RoundedButton, StatTile, card_title
 from gui.styles import apply_window_theme
@@ -688,31 +688,11 @@ class APIAnalysisWindow(tk.Toplevel):
             response_headers=headers,
             body=body or raw,
         )
-
-        out = [
-            "RingForge API Response Analysis",
-            "=" * 34,
-            "",
-            f"Method: {method or '-'}",
-            f"URL: {url or '-'}",
-            f"Status: {status or '-'}",
-            f"Elapsed: {elapsed or '-'}",
-            f"Content-Type: {content_type or '-'}",
-            f"Size: {size or '-'}",
-            "",
-        ]
-        out += [f"[{f['severity']}] {f['message']}" for f in result["findings"]]
-
-        counts = result["counts"]
-        out += ["", "Severity Summary:"]
-        out += [f"- {level}: {counts[level]}"
-                for level in ("High", "Medium", "Low", "Info")]
-        out += [
-            "",
-            "Note: These findings are heuristic indicators for analyst review. "
-            "They do not prove a vulnerability by themselves.",
-        ]
-        return "\n".join(out)
+        # `api_report.window_analysis_text`: a request that never completed
+        # says so, where it used to read "No response findings generated".
+        return window_analysis_text(
+            result, method=method, url=url, status=status, elapsed=elapsed,
+            content_type=content_type, size=size, error=body or raw)
 
     def _refresh_response_analysis(self) -> None:
         method = self.method_var.get().strip()
@@ -819,8 +799,16 @@ class APIAnalysisWindow(tk.Toplevel):
             
     def open_case_api_folder(self) -> None:
         try:
+            # Looking is not writing: this made the folder it then opened,
+            # empty, before anything had been saved.
             case_api_dir = self._get_active_case_dir() / "api_analysis"
-            case_api_dir.mkdir(parents=True, exist_ok=True)
+            if not case_api_dir.exists():
+                messagebox.showinfo(
+                    "Open Case API Folder",
+                    f"Nothing has been saved to this case yet:\n{case_api_dir}",
+                    parent=self,
+                )
+                return
 
             if hasattr(webbrowser, "open"):
                 webbrowser.open(case_api_dir.resolve().as_uri())
@@ -849,7 +837,13 @@ class APIAnalysisWindow(tk.Toplevel):
         analysis: str,
         redaction_status: str,
         output_html_path: Path,
+        findings: list | None = None,
+        counts: dict | None = None,
+        verdict: dict | None = None,
     ) -> None:
+        """`manual_api_latest.json`. Since 1 Dec it carries the engine's
+        `findings`, `counts` and `verdict` (with its `categories`) beside the
+        text, which is what a case verdict would need to band the test."""
         case_dir = self._get_active_case_dir()
         api_dir = case_dir / "api_analysis"
         api_dir.mkdir(parents=True, exist_ok=True)
@@ -886,6 +880,9 @@ class APIAnalysisWindow(tk.Toplevel):
                 "raw": raw_output,
             },
             "analysis": analysis,
+            "findings": list(findings or []),
+            "counts": dict(counts or {}),
+            "verdict": dict(verdict or {}),
         }
 
         latest_json.write_text(
@@ -1212,6 +1209,10 @@ class APIAnalysisWindow(tk.Toplevel):
             # checks that ran, so an empty result cannot read as a clearance.
             analysis_result = {"findings": [], "counts": {}}
 
+        # The model's band and categories, from the same unredacted analysis,
+        # for the case record: it used to hold the analysis only as text.
+        verdict_block = api_verdict(analysis_result)
+
         redaction_count: int | None = None
         if self.redact_report_var.get():
             fields, redaction_count = redact_fields({
@@ -1231,6 +1232,9 @@ class APIAnalysisWindow(tk.Toplevel):
             analysis_result = dict(analysis_result)
             analysis_result["findings"] = redact_findings(
                 analysis_result.get("findings"))
+            verdict_block = dict(verdict_block, categories=[
+                dict(c, detail=redact(c.get("detail", "")), reason=redact(c.get("reason", "")))
+                for c in verdict_block["categories"]])
         else:
             proceed = messagebox.askyesno(
                 "Save Unredacted Report",
@@ -1286,6 +1290,9 @@ class APIAnalysisWindow(tk.Toplevel):
                 analysis=analysis,
                 redaction_status=redaction_status,
                 output_html_path=out_path,
+                findings=analysis_result.get("findings") or [],
+                counts=analysis_result.get("counts") or {},
+                verdict=verdict_block,
             )
         except Exception as e:
             messagebox.showwarning(

@@ -98,6 +98,51 @@ def verdict_for(counts: Mapping[str, int],
     return "No findings", "sev-none"
 
 
+def window_analysis_text(result: Mapping[str, Any], *, method: str = "", url: str = "",
+                         status: str = "", elapsed: str = "", content_type: str = "",
+                         size: str = "", error: str = "") -> str:
+    """The window's Analysis tab, as text.
+
+    **A request that never completed says so.** The checks used to run over
+    the exception text and print "[Info] No response findings generated" with
+    a severity summary of one Info -- the same words a clean response gets.
+    The exported page has said "No response received" since 3 Sep; the screen
+    the analyst was looking at did not.
+    """
+    out = [
+        "RingForge API Response Analysis",
+        "=" * 34,
+        "",
+        f"Method: {method or '-'}",
+        f"URL: {url or '-'}",
+        f"Status: {status or '-'}",
+        f"Elapsed: {elapsed or '-'}",
+        f"Content-Type: {content_type or '-'}",
+        f"Size: {size or '-'}",
+        "",
+    ]
+    if no_response(status):
+        out += [
+            "No response was received, so nothing was checked.",
+            f"Reason: {(error or '').strip().splitlines()[0] if (error or '').strip() else 'the request did not complete'}",
+            "",
+            "No finding below this line would mean anything: there was no "
+            "response to find it in.",
+        ]
+        return "\n".join(out)
+
+    out += [f"[{f['severity']}] {f['message']}" for f in result.get("findings") or []]
+    counts = result.get("counts") or {}
+    out += ["", "Severity Summary:"]
+    out += [f"- {level}: {counts.get(level, 0)}" for level in ("High", "Medium", "Low", "Info")]
+    out += [
+        "",
+        "Note: These findings are heuristic indicators for analyst review. "
+        "They do not prove a vulnerability by themselves.",
+    ]
+    return "\n".join(out)
+
+
 def _kv_rows(pairs: Iterable[tuple[str, Any]]) -> str:
     return "".join(
         f"<tr><th>{_esc(k)}</th><td>{_esc(v)}</td></tr>" for k, v in pairs

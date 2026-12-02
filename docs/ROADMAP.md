@@ -369,8 +369,21 @@ One module at a time, each closed in HANDOFF before the next starts:
           stronger had gone from 14.4% to 27.4%; now 0 of 799 x 394
           pairings move.
       * HANDOFF, *Pick up here — 1 Dec late night, Browser Extension closed*.
-- [ ] Manual API Tester. `combine_case` does not read its results either
-      (found 1 Dec).
+- [ ] Manual API Tester. **1 Dec: the window is done; four proposals wait.**
+      * **Used, not read:** the real window's methods driven over the 108
+        recorded responses in `G:\api-corpus`, replayed inside the window
+        module so nothing left the machine, plus five awkward requests,
+        before (`f6b2b15`) and after.
+      * **Fixed:** a request that never completed read like a clean one; the
+        case record held the analysis only as text; Open Case API Folder made
+        the folder.
+      * **Proposed, waiting:**
+        * the case reads the API test, as posture;
+        * the window and export show the band, not the worst severity;
+        * the case is named after the API's host, and another window's case
+          never overrides a typed one;
+        * the case is written on every response, not only on export.
+      * HANDOFF, *Pick up here — 1 Dec, last, Manual API Tester*.
 - [ ] Unified Report, which now has to present DLL launches (host, export,
       exit code)
 - [ ] Launcher / main window, plus `logon_capture.py`'s default path in

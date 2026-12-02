@@ -261,6 +261,36 @@ def analyze_response(
             "status_code": status_i, "method": method, "url": url}
 
 
+def response_received(analysis: Mapping[str, Any] | None) -> bool:
+    """Whether `analysis` is of an HTTP response: a request was sent and a
+    status came back. `analyze_response` writes `status_code` 0 for `Error`."""
+    if analysis is None:
+        return False
+    try:
+        return int(analysis.get("status_code") or 0) > 0
+    except (TypeError, ValueError):
+        return False
+
+
+def api_verdict(analysis: Mapping[str, Any] | None) -> dict[str, Any]:
+    """The model's band for one response, with the categories that made it.
+
+    What a case would need to band the test again; saved with the window's
+    record since 1 Dec, which until then held the analysis only as text.
+    """
+    from dataclasses import asdict
+
+    from verdict import band
+
+    cats, context = api_categories(analysis)
+    decided = band(cats, context_score=context)
+    return {
+        "band": decided.band, "severity": decided.severity, "verdict": decided.verdict,
+        "domain": decided.domain, "coverage_complete": decided.coverage_complete,
+        "context_score": context, "categories": [asdict(c) for c in cats],
+    }
+
+
 def api_categories(
     analysis: Mapping[str, Any] | None = None,
 ) -> tuple[list[Category], int]:
@@ -268,8 +298,16 @@ def api_categories(
 
     `None` means no request was sent -- which is not the same as a request that
     returned nothing interesting.
+
+    **A request that got no response is not collected either** (1 Dec). The
+    window sets the status to `Error` when the request never completed, and
+    the analysis ran over the exception text: these categories came back
+    collected and absent -- "No Weaknesses Found" -- and an `http://` URL that
+    timed out read "Needs Review" for cleartext transport it never had. Over
+    the 108 recorded responses, 5 are failures (a certificate refused, three
+    timeouts, a reset).
     """
-    ran = analysis is not None
+    ran = response_received(analysis)
     findings = list((analysis or {}).get("findings", []))
     codes = {f.get("code"): f for f in findings}
 
