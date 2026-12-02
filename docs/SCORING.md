@@ -503,6 +503,13 @@ modules (`spec`, `api`) are banded apart, into `posture` in
 cases at Corroborated or stronger from 14.4% to 38.8%. See HANDOFF, *Pick up
 here — 1 Dec night, Spec Analysis closed*.
 
+**And an extension beside a sample is banded apart too** (1 Dec, agreed by the
+user), into `extension`. It asks the malware question, but about a second
+artifact, and corroboration is independent evidence about one. Pooled, an
+unrelated store extension raised benign samples at Corroborated or stronger
+from 14.4% to 27.4%. `combine_case` reads extensions at all only since the same
+day. See HANDOFF, *Pick up here — 1 Dec late night, Browser Extension closed*.
+
 Three things follow, and each of them is a small win rather than a cost:
 
 - **Recommended next steps key on `(domain, band)`**, not on wording. "Contain

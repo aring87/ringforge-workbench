@@ -230,11 +230,11 @@ class TheWindowsOwnMethods(unittest.TestCase):
         self.ew.messagebox = self._saved
         shutil.rmtree(self.root, ignore_errors=True)
 
-    def _window(self):
+    def _window(self, case="ext-case", sample=""):
         W = self.ew.ExtensionAnalysisWindow
         w = types.SimpleNamespace(**{n: getattr(W, n) for n in dir(W) if n.isupper()})
         w._SUMMARY_VARS = W._SUMMARY_VARS
-        w.parent = types.SimpleNamespace(case_var=_Var("ext-case"), sample_var=_Var(""),
+        w.parent = types.SimpleNamespace(case_var=_Var(case), sample_var=_Var(sample),
                                          case_root_var=_Var(str(self.cases)))
         w.current_file_inventory = []
         w._temp_dir = w.current_source = w.current_working_dir = None
@@ -290,6 +290,55 @@ class TheWindowsOwnMethods(unittest.TestCase):
         w._open_report_folder()
         self.assertFalse(self.cases.exists())
         self.assertEqual([kind for kind, _ in self.dialogs], ["info", "info"])
+
+    # --- agreed by the user, 1 Dec ------------------------------------------
+
+    def test_the_case_verdict_reads_the_extension(self) -> None:
+        # All 394 store extensions' cases read "Insufficient Coverage" before.
+        from static_triage_engine.combine_case import combine_case
+
+        w = self._window()
+        self._analyse(w, _write_extension(self.root / "good"))
+        case = combine_case(self.cases / "ext-case", write_output=False)
+        self.assertEqual(case["verdict"], w.risk_verdict_var.get())
+        self.assertEqual(case["modules_run"], ["extension"])
+
+    def test_a_file_saved_before_the_categories_bands_on_its_manifest(self) -> None:
+        from static_triage_engine.combine_case import combine_case
+
+        folder = self.cases / "old-case" / "browser_extension_analysis"
+        folder.mkdir(parents=True)
+        (folder / "browser_extension_analysis.json").write_text(
+            json.dumps({"summary": {"risk_verdict": "Needs Review"}, "manifest": MANIFEST}),
+            encoding="utf-8")
+        case = combine_case(self.cases / "old-case", write_output=False)
+        self.assertEqual(case["modules_run"], ["extension"])
+        self.assertFalse(case["coverage_complete"])  # the source scan is not there
+
+    def test_an_extension_does_not_join_the_loaded_samples_case(self) -> None:
+        from static_triage_engine.run_progress import case_name_for
+
+        sample = "C:/samples/default-browser-agent_f17f02d7.exe"
+        sample_case = case_name_for("default-browser-agent_f17f02d7")
+        (self.cases / sample_case).mkdir(parents=True)
+        w = self._window(case=sample_case, sample=sample)
+        self._analyse(w, _write_extension(self.root / "page-helper"))
+
+        self.assertEqual(list((self.cases / sample_case).iterdir()), [])
+        self.assertTrue((self.cases / "page-helper" / "browser_extension_analysis").is_dir())
+
+    def test_in_a_typed_shared_case_it_is_banded_apart(self) -> None:
+        from static_triage_engine.combine_case import combine_case
+
+        w = self._window(case="Incident 42")
+        self._analyse(w, _write_extension(self.root / "good"))
+        static = {"overall_score": 0, "verdict": "No Indicators Found"}
+        (self.cases / "Incident 42" / "summary.json").write_text(json.dumps(static), encoding="utf-8")
+        case = combine_case(self.cases / "Incident 42", write_output=False)
+
+        self.assertEqual(case["banded_apart"], ["extension"])
+        self.assertEqual(case["extension"]["verdict"], w.risk_verdict_var.get())
+        self.assertNotIn("extension", {e["module"] for e in case["evidence"]})
 
     def test_a_manifest_with_a_bom_is_analysed(self) -> None:
         ext = _write_extension(self.root / "bom")

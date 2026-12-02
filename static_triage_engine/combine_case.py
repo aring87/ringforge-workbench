@@ -56,7 +56,7 @@ DISSENT_MALICIOUS_THRESHOLD = 5
 
 #: Directory names that are a module inside a case rather than the case itself.
 _MODULE_DIRS = {"dynamic_analysis", "static_analysis", "spec_analysis",
-                "api_analysis", "extension_analysis"}
+                "api_analysis", "extension_analysis", "browser_extension_analysis"}
 
 
 def case_home(case_dir: str | Path) -> Path:
@@ -161,7 +161,41 @@ def load_case(case_dir: str | Path) -> dict[str, Any]:
             home / "api_spec_analysis.json",
             home / "metadata" / "api_spec_analysis.json",
         ]),
+        # Where the Browser Extension window writes. Never read until 1 Dec:
+        # every extension case read "Insufficient Coverage", whatever the
+        # window had found.
+        "extension": _newest([
+            home / "browser_extension_analysis" / "browser_extension_analysis.json",
+            home / "browser_extension_analysis" / "metadata" / "browser_extension_analysis.json",
+        ]),
     }
+
+
+def extension_contribution(saved: Any) -> tuple[list, int] | None:
+    """An extension's categories from the window's saved result.
+
+    **Agreed by the user, 1 Dec.** `combine_case` never read an extension, so
+    all 394 store extensions analysed into cases of their own read
+    "Insufficient Coverage" in the case verdict and the Unified Report while
+    the window said otherwise -- 4 of them "Likely Malicious". The window saves
+    the engine's categories since the same day, and they are rebuilt here as
+    the dynamic run's are.
+
+    A file saved before then has no categories. Its manifest is there and its
+    source tree is not, so it is banded on the manifest alone, and the
+    source-scan categories come back not collected rather than absent.
+    """
+    if not isinstance(saved, dict):
+        return None
+    cats = categories_from_json(saved.get("categories"))
+    if cats:
+        verdict = saved.get("verdict") if isinstance(saved.get("verdict"), dict) else {}
+        return cats, int(verdict.get("context_score", 0) or 0)
+    manifest = saved.get("manifest")
+    if isinstance(manifest, dict) and manifest:
+        from static_triage_engine.extension_analysis import extension_categories
+        return extension_categories(manifest, None)
+    return None
 
 
 
@@ -311,6 +345,11 @@ def combine_case(
     # --- Spec ---------------------------------------------------------------
     if loaded["spec"] is not None:
         contributions["spec"] = spec_categories(loaded["spec"])
+
+    # --- Extension ----------------------------------------------------------
+    extension = extension_contribution(loaded["extension"])
+    if extension is not None:
+        contributions["extension"] = extension
 
     dissent, dissent_detail = virustotal_dissent(loaded["summary"])
     result = combine(contributions, third_party_dissent=dissent,

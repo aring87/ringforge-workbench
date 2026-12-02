@@ -202,7 +202,7 @@ class APostureVerdictBandedApart(unittest.TestCase):
 
     def test_the_page_shows_it_and_says_it_did_not_move_the_verdict(self) -> None:
         page = render_verdict_report(self._shared(), case_name="shared")
-        self.assertIn("The API's posture, banded apart", page)
+        self.assertIn("The API&#x27;s posture, banded apart", page)
         self.assertIn("did\n        not move the verdict above", page)
         self.assertIn("destructive_endpoint_without_declared_auth observed", page)
 
@@ -218,6 +218,26 @@ class APostureVerdictBandedApart(unittest.TestCase):
         text = _summarise(self._shared())
         self.assertIn("verdict   : Needs Review", text)
         self.assertIn("posture   : Needs Review (Single Observation), from spec, banded apart", text)
+
+    def test_an_extension_beside_the_sample_has_its_own_section(self) -> None:
+        from verdict import Category
+        from verdict.combine import combine
+        from ringforge.cli import _summarise
+
+        def cat(name, module, present=False):
+            return Category(name=name, module=module, collected=True, present=present,
+                            strong=False, detail="", reason=f"{name} observed" if present else "")
+
+        shared = combine({
+            "static": ([cat("stripped_metadata", "static", present=True)], 0),
+            "extension": ([cat("dynamic_code_execution", "extension", present=True)], 0),
+        })
+        page = render_verdict_report(shared, case_name="shared")
+        self.assertIn("The browser extension, banded apart", page)
+        row = re.search(r"<tr><th>extension</th><td>(.*?)</td></tr>", page)
+        self.assertNotIn("did not run", row.group(1))
+        self.assertIn("extension : Needs Review (Single Observation), from extension, banded apart",
+                      _summarise(shared))
 
     def test_a_case_with_one_question_has_no_such_section(self) -> None:
         page = render_verdict_report(_verdict(), case_name="one")

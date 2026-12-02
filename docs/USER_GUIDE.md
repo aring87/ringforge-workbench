@@ -116,6 +116,11 @@ hold both a sample and an API spec or API test, the sample's verdict comes
 from the sample alone, and the API's posture verdict is shown beside it, under
 "banded apart".
 
+**A browser extension is its own subject too.** It gets a case named after it
+unless you type one, and in a case that also holds a sample, its verdict is
+shown beside the sample's rather than added to it. A sample's verdict pools
+only what static and dynamic analysis found about that file.
+
 **The No Evidence row has more than one wording, and the difference is the
 point.** "Nothing was found" is a weaker claim when something was not looked
 at, so the sentence changes to say so:

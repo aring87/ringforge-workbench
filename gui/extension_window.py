@@ -9,6 +9,7 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 from static_triage_engine.extension_analysis import analyze_extension
 from static_triage_engine.extension_report import build_extension_report
+from static_triage_engine.run_progress import subject_case_name
 from static_triage_engine.extension_source import (
     export_record,
     find_manifest,
@@ -1006,18 +1007,19 @@ class ExtensionAnalysisWindow(tk.Toplevel):
         return build_extension_report(data)
 
     def _current_case_name(self) -> str:
-        case_name = self.parent.case_var.get().strip() if hasattr(self.parent, "case_var") else ""
-        if case_name:
-            return case_name
+        """After the extension, unless the main window's case was typed.
 
-        sample = self.parent.sample_var.get().strip() if hasattr(self.parent, "sample_var") else ""
-        if sample:
-            return Path(sample).stem[:64]
-
-        if self.current_source:
-            return Path(self.current_source).stem[:64]
-
-        return "extension_case"
+        **Agreed by the user, 1 Dec.** This used the main window's case field,
+        which follows the loaded sample, so an extension went into the last
+        sample's case; with the field empty, into a folder named after the
+        sample by the old 64-character rule. `run_progress.subject_case_name`
+        is the rule the Spec window uses too.
+        """
+        case_field = self.parent.case_var.get() if hasattr(self.parent, "case_var") else ""
+        sample = self.parent.sample_var.get() if hasattr(self.parent, "sample_var") else ""
+        source = self.current_source or (self.source_var.get().strip() or None)
+        stem = Path(str(source)).stem if source else ""
+        return subject_case_name(case_field, sample, stem, "extension_case")
 
 
     def _get_case_dir(self, create: bool = True) -> Path:

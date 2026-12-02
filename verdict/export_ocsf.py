@@ -194,6 +194,7 @@ def to_ocsf(verdict: Mapping[str, Any]) -> dict[str, Any]:
             # The posture verdict banded apart from the malware one (1 Dec);
             # absent unless a case held both.
             "posture": verdict.get("posture"),
+            "extension": verdict.get("extension"),
             "banded_apart": verdict.get("banded_apart"),
             "provenance": provenance,
         },

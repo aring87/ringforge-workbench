@@ -307,26 +307,14 @@ def spec_case_name(case_field: str, sample: str, spec: str) -> str:
     """
     import urllib.parse
 
-    from static_triage_engine.run_progress import case_name_for, safe_case_name
-
-    current = (case_field or "").strip()
-    sample = (sample or "").strip()
-    if current:
-        derived: set[str] = set()
-        if sample:
-            stem = Path(sample).stem
-            derived = {case_name_for(stem), stem[:64], safe_case_name(stem[:64])}
-        if current not in derived:
-            return current
+    from static_triage_engine.run_progress import subject_case_name
 
     spec = (spec or "").strip()
-    if not spec:
-        return "spec_case"
     if spec.lower().startswith(("http://", "https://")):
         stem = Path(urllib.parse.urlparse(spec).path).stem or "downloaded_spec"
     else:
-        stem = Path(spec).stem
-    return case_name_for(stem)
+        stem = Path(spec).stem if spec else ""
+    return subject_case_name(case_field, sample, stem, "spec_case")
 
 
 def safe_spec_name(source: Path | None) -> str:

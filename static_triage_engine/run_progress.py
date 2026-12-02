@@ -530,6 +530,33 @@ def followed_case_name(case_name: str, previous_sample: str, sample: str) -> str
     return None if new == current else new
 
 
+def case_name_was_typed(case_field: str, sample: str) -> bool:
+    """Is the main window's case name one somebody typed?
+
+    Not when it is what the main window derives from its loaded sample, by
+    `case_name_for` or the old 64-character rule: since `1f288aa` the field
+    follows the sample and is saved in `config.json`, so a window that used it
+    put its results in the last sample's case. `followed_case_name` makes the
+    same test from the other side.
+    """
+    current = (case_field or "").strip()
+    if not current:
+        return False
+    sample = (sample or "").strip()
+    if not sample:
+        return True
+    stem = Path(sample).stem
+    return current not in {case_name_for(stem), stem[:64], safe_case_name(stem[:64])}
+
+
+def subject_case_name(case_field: str, sample: str, subject_stem: str, fallback: str) -> str:
+    """The case for something that is not the main window's sample: a spec, an
+    extension. Named after it, unless a case name was typed (agreed 1 Dec)."""
+    if case_name_was_typed(case_field, sample):
+        return case_field.strip()
+    return case_name_for(subject_stem) if (subject_stem or "").strip() else fallback
+
+
 def case_layout(case_root: Path, case: str) -> tuple[Path, Path]:
     """`(case home, static output folder)` for a case name under a root."""
     home = Path(case_root) / safe_case_name(case)

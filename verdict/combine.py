@@ -121,22 +121,44 @@ def combine(
     `subscores`, which say what ran and how much it looked at, and
     `banded_apart` names them. A case with only posture modules, or only
     malware modules, is exactly as before.
+
+    **A browser extension beside a sample is banded apart too** (agreed by the
+    user, 1 Dec). Both ask the malware question, but they are two artifacts,
+    and corroboration means independent evidence about one. Pooled, an
+    unrelated store extension raised benign samples at Corroborated or
+    stronger from 14.4% to 27.4% over the 799 real cases paired with 394
+    extensions. With `static` or `dynamic` in the case, the extension goes to
+    `result["extension"]`; on its own it is the headline, as before.
     """
     contributions = dict(contributions or {})
-    posture = {m: v for m, v in contributions.items() if m in POSTURE_MODULES}
-    others = {m: v for m, v in contributions.items() if m not in POSTURE_MODULES}
-    if not posture or not MALWARE_MODULES.intersection(others):
+    headline = dict(contributions)
+    parts: dict[str, dict[str, Any]] = {}
+    if MALWARE_MODULES.intersection(contributions):
+        posture = {m: headline.pop(m) for m in list(headline) if m in POSTURE_MODULES}
+        if posture:
+            parts["posture"] = posture
+    if SAMPLE_MODULES.intersection(contributions) and "extension" in headline:
+        parts["extension"] = {"extension": headline.pop("extension")}
+    if not parts:
         return _pool(contributions, third_party_dissent, dissent_detail, context_only)
 
-    result = _pool(others, third_party_dissent, dissent_detail, context_only)
-    apart = _pool(posture, False, "", context_only)
-    ran_apart = [m for m in apart["modules_run"] if m in POSTURE_MODULES]
-    result["posture"] = apart
-    result["banded_apart"] = ran_apart
+    # VirusTotal dissent is about the sample's hash, so it stays with it.
+    result = _pool(headline, third_party_dissent, dissent_detail, context_only)
+    ran_apart: list[str] = []
+    for key, part in parts.items():
+        block = _pool(part, False, "", context_only)
+        result[key] = block
+        ran_apart += [m for m in block["modules_run"] if m in part]
+        result["subscores"] = {**result["subscores"], **block["subscores"]}
+    result["banded_apart"] = sorted(ran_apart)
     result["modules_run"] = sorted(set(result["modules_run"]) | set(ran_apart))
     result["modules_absent"] = [m for m in result["modules_absent"] if m not in ran_apart]
-    result["subscores"] = {**result["subscores"], **apart["subscores"]}
     return result
+
+
+#: The modules that look at the sample itself. With one of them in a case, a
+#: browser extension is a second artifact and is banded apart.
+SAMPLE_MODULES = frozenset({"static", "dynamic"})
 
 
 def _pool(

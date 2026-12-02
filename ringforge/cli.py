@@ -65,12 +65,13 @@ def _summarise(result: Mapping[str, Any]) -> str:
     absent = result.get("modules_absent") or []
     lines.append(f"modules   : ran {', '.join(run) or 'none'}"
                  + (f" | absent {', '.join(absent)}" if absent else ""))
-    posture = result.get("posture")
-    if isinstance(posture, dict):
-        # Banded apart since 1 Dec: it did not move the verdict above.
-        lines.append(f"posture   : {posture.get('verdict', '-')} ({posture.get('band', '-')}), "
-                     f"from {', '.join(result.get('banded_apart') or []) or 'spec/api'}, "
-                     f"banded apart")
+    # Banded apart since 1 Dec: neither moved the verdict above.
+    for key in ("extension", "posture"):
+        block = result.get(key)
+        if isinstance(block, dict):
+            lines.append(f"{key:<10}: {block.get('verdict', '-')} ({block.get('band', '-')}), "
+                         f"from {', '.join(block.get('modules_run') or []) or key}, "
+                         f"banded apart")
 
     if not result.get("coverage_complete", True):
         uncollected = result.get("uncollected_categories") or []

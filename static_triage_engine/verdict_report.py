@@ -171,10 +171,13 @@ def _coverage_block(verdict: Mapping[str, Any]) -> str:
     ran = list(verdict.get("modules_run", []) or [])
     absent = list(verdict.get("modules_absent", []) or [])
     uncollected = list(verdict.get("uncollected_categories", []) or [])
-    # A posture module banded apart keeps its coverage in `posture`; without
-    # this its row would read "did not run".
-    posture = verdict.get("posture") if isinstance(verdict.get("posture"), Mapping) else {}
-    coverage = {**(verdict.get("coverage", {}) or {}), **(posture.get("coverage", {}) or {})}
+    # A module banded apart keeps its coverage in its own block (`posture`,
+    # `extension`); without this its row would read "did not run".
+    coverage = dict(verdict.get("coverage", {}) or {})
+    for key in ("posture", "extension"):
+        block = verdict.get(key)
+        if isinstance(block, Mapping):
+            coverage.update(block.get("coverage", {}) or {})
     complete = bool(verdict.get("coverage_complete", True))
 
     rows = []
@@ -221,10 +224,28 @@ def _posture_block(verdict: Mapping[str, Any]) -> str:
     Its own verdict is shown here, worded for the question it answers, and it
     did not move the one above.
     """
-    posture = verdict.get("posture")
+    return _apart_block(
+        verdict, "posture", "The API's posture, banded apart",
+        "whether the API is\n        exposed, not whether the sample is hostile")
+
+
+def _extension_block(verdict: Mapping[str, Any]) -> str:
+    """A browser extension beside a sample: its own verdict (agreed 1 Dec).
+
+    Two artifacts, so not one body of evidence. Pooled, an unrelated store
+    extension raised benign samples at Corroborated or stronger from 14.4% to
+    27.4%.
+    """
+    return _apart_block(
+        verdict, "extension", "The browser extension, banded apart",
+        "whether the extension is\n        hostile, a second artifact beside the sample")
+
+
+def _apart_block(verdict: Mapping[str, Any], key: str, heading: str, about: str) -> str:
+    posture = verdict.get(key)
     if not isinstance(posture, Mapping):
         return ""
-    modules = ", ".join(_e(m) for m in verdict.get("banded_apart", []) or [])
+    modules = ", ".join(_e(m) for m in posture.get("modules_run", []) or [])
     evidence = posture.get("evidence", []) or []
     items = "".join(
         f"<div class='card-alert'><div class='section-head'>{_e(e.get('name'))}"
@@ -238,10 +259,9 @@ def _posture_block(verdict: Mapping[str, Any]) -> str:
     sev_class = severity_class_for_label(str(posture.get("severity") or posture.get("band") or ""))
     return f"""
       <section class="card">
-        <h2>The API's posture, banded apart</h2>
+        <h2>{_e(heading)}</h2>
         <div class="verdict {sev_class}">{_e(posture.get('verdict', 'No verdict'))}</div>
-        <p class="muted">From {modules or 'the posture modules'}: whether the API is
-        exposed, not whether the sample is hostile. It is banded on its own and did
+        <p class="muted">From {modules or key}: {about}. It is banded on its own and did
         not move the verdict above.</p>
         {incomplete}
         {items or "<p class='muted'>No category fired.</p>"}
@@ -329,6 +349,7 @@ def render_verdict_report(
     body_html = f"""
   {_verdict_block(verdict)}
   {_evidence_block(verdict)}
+  {_extension_block(verdict)}
   {_posture_block(verdict)}
   {_coverage_block(verdict)}
   {_context_only_block(verdict)}

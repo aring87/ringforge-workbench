@@ -40,13 +40,14 @@ class CategoriesPoolAndScoresDoNot(unittest.TestCase):
         self.assertEqual(result["counts"]["categories_present"], 2)
         self.assertEqual(result["verdict"], "Elevated Attention")
 
-    def test_three_across_three_modules_is_likely_malicious(self) -> None:
-        # Three malware modules. Until 1 Dec the third here was a spec, and a
-        # spec finding no longer counts towards a sample's verdict (below).
+    def test_three_kinds_of_evidence_about_the_sample_are_likely_malicious(self) -> None:
+        # Three categories about one sample. Until 1 Dec the third here came
+        # from a spec, and then from an extension; neither counts towards a
+        # sample's verdict now (`PostureIsBandedApart`, `AnExtensionBesideASample`).
         result = combine({
-            "static": ([_cat("known_malware_signature", "static", present=True)], 0),
+            "static": ([_cat("known_malware_signature", "static", present=True),
+                        _cat("packed_payload", "static", present=True)], 0),
             "dynamic": ([_cat("process_injection", "dynamic", present=True)], 0),
-            "extension": ([_cat("remote_code_loading", "extension", present=True)], 0),
         })
 
         self.assertEqual(result["verdict"], "Likely Malicious")
@@ -192,6 +193,51 @@ class PostureIsBandedApart(unittest.TestCase):
 
         self.assertEqual(shared["verdict"], "Needs Review")
         self.assertEqual(shared["banded_apart"], ["api"])
+
+
+class AnExtensionBesideASample(unittest.TestCase):
+    """Agreed 1 Dec: an extension in a sample's case gets its own verdict.
+
+    Pooled, an unrelated store extension raised benign samples at
+    Corroborated or stronger from 14.4% to 27.4% (799 real cases x 394).
+    """
+
+    SAMPLE = {"static": ([_cat("stripped_metadata", "static", present=True)], 1),
+              "dynamic": ([_cat("process_injection", "dynamic")], 2)}
+    EXTENSION = ([_cat("dynamic_code_execution", "extension", present=True),
+                  _cat("broad_host_access", "extension")], 4)
+
+    def test_it_does_not_move_the_samples_verdict(self) -> None:
+        alone = combine(self.SAMPLE)
+        shared = combine({**self.SAMPLE, "extension": self.EXTENSION})
+        for key in ("band", "verdict", "counts", "evidence", "coverage_complete"):
+            self.assertEqual(shared[key], alone[key], key)
+
+    def test_it_gets_its_own_verdict_beside_it(self) -> None:
+        shared = combine({**self.SAMPLE, "extension": self.EXTENSION})
+        apart = combine({"extension": self.EXTENSION})
+        self.assertEqual(shared["extension"]["verdict"], apart["verdict"])
+        self.assertEqual(shared["banded_apart"], ["extension"])
+        self.assertIn("extension", shared["modules_run"])
+        self.assertEqual(shared["subscores"]["extension"], 4)
+
+    def test_on_its_own_it_is_the_headline(self) -> None:
+        result = combine({"extension": self.EXTENSION})
+        self.assertNotIn("banded_apart", result)
+        self.assertEqual(result["verdict"], "Needs Review")
+
+    def test_a_spec_beside_an_extension_is_posture_and_the_extension_heads(self) -> None:
+        spec = ([_cat("plaintext_transport", "spec", present=True)], 0)
+        result = combine({"extension": self.EXTENSION, "spec": spec})
+        self.assertEqual(result["banded_apart"], ["spec"])
+        self.assertEqual(result["verdict"], "Needs Review")
+        self.assertIn("posture", result)
+
+    def test_all_three_subjects_in_one_case(self) -> None:
+        spec = ([_cat("plaintext_transport", "spec", present=True)], 0)
+        result = combine({**self.SAMPLE, "extension": self.EXTENSION, "spec": spec})
+        self.assertEqual(result["banded_apart"], ["extension", "spec"])
+        self.assertEqual(result["verdict"], combine(self.SAMPLE)["verdict"])
 
 
 class SerialisedCategoriesRebuild(unittest.TestCase):

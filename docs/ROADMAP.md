@@ -349,7 +349,7 @@ One module at a time, each closed in HANDOFF before the next starts:
       * **Left:** the Unified Report bands a spec-only case with the additive
         display score; that is the Unified Report item.
       * HANDOFF, *Pick up here — 1 Dec night, Spec Analysis closed*.
-- [ ] Browser Extension. **1 Dec: the window is done; three proposals wait.**
+- [x] Browser Extension. **1 Dec: closed.**
       * **Used, not read:** the real window's methods driven over the 394
         store extensions in `G:\ext-corpus` and 12 awkward inputs, before
         (`2453508`) and after, beside the engine's result, the saved file,
@@ -360,13 +360,15 @@ One module at a time, each closed in HANDOFF before the next starts:
         a folder of two extensions analysed the first; a CRX listed the
         window's own zip. The logic is in
         `static_triage_engine/extension_source.py`. No verdict moved.
-      * **Proposed, waiting:**
-        * `combine_case` reads the extension: all 394 extension cases read
-          "Insufficient Coverage" today;
-        * name an extension's case after it, not the main window's sample;
-        * pool or band apart a sample and an extension in one case. Pooled,
-          benign Corroborated or stronger goes from 14.4% to 27.4%.
-      * HANDOFF, *Pick up here — 1 Dec late night, Browser Extension*.
+      * **Agreed by the user and made, each measured first:**
+        * `combine_case` reads the extension. The 394 extension cases read
+          "Insufficient Coverage"; now each says what the window says.
+        * An extension's case is named after it, not the main window's
+          sample.
+        * Beside a sample it is banded apart. Pooled, benign Corroborated or
+          stronger had gone from 14.4% to 27.4%; now 0 of 799 x 394
+          pairings move.
+      * HANDOFF, *Pick up here — 1 Dec late night, Browser Extension closed*.
 - [ ] Manual API Tester. `combine_case` does not read its results either
       (found 1 Dec).
 - [ ] Unified Report, which now has to present DLL launches (host, export,
