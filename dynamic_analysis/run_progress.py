@@ -312,6 +312,67 @@ def overall_percent(states: Iterable[str]) -> int:
 # What the window says when the run ends
 # ---------------------------------------------------------------------------
 
+def run_facts(summary: Mapping[str, Any] | None) -> list[tuple[str, str]]:
+    """How the sample ran, as `(label, text)` rows for a case page.
+
+    **The Unified Report never said.** A DLL is hosted by `rundll32` and
+    called at an export the bench chose -- or not called at all, "DllMain
+    only" -- and that choice decides what a run can show: on 28 Nov the
+    lowest-ordinal guess crashed the host in 11 of 19 DLL misses. An EXE that
+    never loaded (0xC0000135) and one still running when the window closed are
+    different runs from one that exited cleanly. The run summary records all
+    of it (`observation.launch`, `exit_code`, `observation`); the case page
+    showed none of it.
+    """
+    if not isinstance(summary, Mapping) or not summary:
+        return []
+    observation = summary.get("observation") if isinstance(summary.get("observation"), Mapping) else {}
+    launch = observation.get("launch") if isinstance(observation.get("launch"), Mapping) else {}
+    rows: list[tuple[str, str]] = []
+
+    if _flag(launch.get("hosted")):
+        export = str(launch.get("export") or "").strip()
+        reason = str(launch.get("export_reason") or "").strip()
+        host = str(launch.get("host_image") or "rundll32.exe")
+        if "dllmain only" in reason.lower():
+            # The host is given an ordinal the DLL does not export, so nothing
+            # is called and only DllMain runs (4297322).
+            called = (f"DllMain only: no export called ({host} was given {export}, "
+                      f"which the DLL does not export)")
+        elif export.startswith("#"):
+            called = f"export by ordinal {export}" + (f" ({reason})" if reason else "")
+        elif export:
+            called = f"export {export}" + (f" ({reason})" if reason else "")
+        else:
+            called = "no export recorded"
+        rows.append(("Launched", f"as a DLL, hosted by {host}; {called}"))
+    elif launch:
+        rows.append(("Launched", "directly, as a program"))
+
+    code = exit_code_of(summary)
+    if _flag(summary.get("cancelled")):
+        rows.append(("Ended", "cancelled by the analyst"))
+    elif did_not_load(summary):
+        rows.append(("Ended", f"did not run: Windows could not load it, {exit_code_text(code)}"))
+    elif sample_exited(summary) is False:
+        rows.append(("Ended", "still running when the observation window closed"))
+    elif code is not None:
+        rows.append(("Ended", f"exited with {exit_code_text(code)}"))
+
+    elapsed = observation.get("elapsed_seconds")
+    window = observation.get("window_seconds")
+    if elapsed not in (None, ""):
+        try:
+            watched = f"{int(float(elapsed))} s"
+            if window not in (None, ""):
+                watched += f" of a {int(float(window))} s window"
+        except (TypeError, ValueError):
+            watched = str(elapsed)
+        why = str(observation.get("ended_because") or "").replace("_", " ").strip()
+        rows.append(("Watched", watched + (f"; ended: {why}" if why else "")))
+    return rows
+
+
 def closing_message(summary: Mapping[str, Any]) -> tuple[str, str, str]:
     """`(kind, title, message)` for the dialog at the end of a run.
 

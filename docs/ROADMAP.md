@@ -387,7 +387,19 @@ One module at a time, each closed in HANDOFF before the next starts:
           "Insufficient Coverage".
       * HANDOFF, *Pick up here — 1 Dec, last, Manual API Tester closed*.
 - [ ] Unified Report, which now has to present DLL launches (host, export,
-      exit code)
+      exit code). **1 Dec: the window is done; one proposal waits.**
+      * **Used, not read:** the real window's methods driven over 1,625 real
+        cases (799 sweep, 309 spec, 400 extension, 113 API, 4 mixed), before
+        (`58f0e9f`) and after, beside the stored and a fresh case verdict.
+      * **Fixed:** the page never said how the sample ran (DLL host and
+        export, or DllMain only, the exit, the window: shown now); a case with
+        only per-request API records read the tester as not found; Open Report
+        Folder made the folder. No tile or headline moved.
+      * **Proposed, waiting:** the report combines the case when it scans it.
+        Today it shows the stored `combined_verdict.json`, which the Spec,
+        Extension and API windows never write: all 822 of those cases read
+        "Insufficient Coverage" on the page.
+      * HANDOFF, *Pick up here — 1 Dec, Unified Report*.
 - [ ] Launcher / main window, plus `logon_capture.py`'s default path in
       `scripts/`
       * Found 1 Dec in passing: the launcher's saved-tests list still

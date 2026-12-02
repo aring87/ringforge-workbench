@@ -268,6 +268,22 @@ def _apart_block(verdict: Mapping[str, Any], key: str, heading: str, about: str)
       </section>"""
 
 
+def _run_block(run: Sequence[tuple[str, str]] | None) -> str:
+    """How the sample ran: launched how, ended how, watched how long.
+
+    From `dynamic_analysis.run_progress.run_facts`. A DLL's host and export
+    decide what its run could show, and the page had nowhere to say so.
+    """
+    if not run:
+        return ""
+    rows = "".join(f"<tr><th>{_e(label)}</th><td>{_e(text)}</td></tr>" for label, text in run)
+    return f"""
+      <section class="card">
+        <h2>How the sample ran</h2>
+        <table class="data-table">{rows}</table>
+      </section>"""
+
+
 def _context_only_block(verdict: Mapping[str, Any]) -> str:
     """Findings from modules that are reported but not counted.
 
@@ -329,8 +345,13 @@ def render_verdict_report(
     case_path: str = "",
     third_party: Sequence[str] | None = None,
     module_artifacts: Mapping[str, Any] | None = None,
+    run: Sequence[tuple[str, str]] | None = None,
 ) -> str:
-    """One page, from the `combined_verdict.json` shape."""
+    """One page, from the `combined_verdict.json` shape.
+
+    `run` is `run_progress.run_facts` of the case's dynamic run, when it has
+    one: how the sample was launched, how it ended, how long it was watched.
+    """
     artifact_rows = []
     for module, meta in (module_artifacts or {}).items():
         found = "yes" if (meta or {}).get("found") else "no"
@@ -351,6 +372,7 @@ def render_verdict_report(
   {_evidence_block(verdict)}
   {_extension_block(verdict)}
   {_posture_block(verdict)}
+  {_run_block(run)}
   {_coverage_block(verdict)}
   {_context_only_block(verdict)}
   {_third_party_block(third_party)}

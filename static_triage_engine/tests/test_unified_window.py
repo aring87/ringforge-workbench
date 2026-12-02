@@ -1,0 +1,171 @@
+"""The Unified Report, from its own methods, over case folders built here.
+
+Found on 1 Dec by driving the real window over 1,625 real cases (the 799 sweep
+cases, and the spec, extension and API cases the last three passes left;
+`G:\\ringforge-artifacts\\unified-polish-20261201`):
+
+* **The case page never said how the sample ran.** A DLL is hosted by
+  `rundll32` and called at an export the bench chose, or DllMain only; a run
+  can end with the sample still running, or never loaded. The run summary
+  records it (`observation.launch`, `exit_code`); the page showed none of it.
+* **A case with only per-request API records read "Manual API Tester: NOT
+  FOUND".** Every completed request writes one since 1 Dec, exported or not.
+* **Open Report Folder made the folder** before any report existed.
+"""
+
+import json
+import shutil
+import tempfile
+import types
+import unittest
+from pathlib import Path
+
+from dynamic_analysis.run_progress import run_facts
+from static_triage_engine.verdict_report import render_verdict_report
+from verdict.case_artifacts import detect_artifacts
+
+DLL_RUN = {
+    "exit_code": 0, "verdict": "Needs Review",
+    "observation": {"sample_exited": True, "elapsed_seconds": 602, "window_seconds": 900,
+                    "ended_because": "post_exit_observation_complete",
+                    "launch": {"hosted": True, "host_image": "rundll32.exe", "export": "#16",
+                               "export_reason": "no entry-point export; DllMain only"}},
+}
+
+
+class HowTheSampleRan(unittest.TestCase):
+    def test_a_dllmain_only_launch_says_no_export_was_called(self) -> None:
+        rows = dict(run_facts(DLL_RUN))
+        self.assertIn("hosted by rundll32.exe", rows["Launched"])
+        self.assertIn("DllMain only: no export called", rows["Launched"])
+        self.assertIn("#16", rows["Launched"])
+        self.assertEqual(rows["Ended"], "exited with 0")
+        self.assertIn("602 s of a 900 s window", rows["Watched"])
+
+    def test_a_named_export_is_named(self) -> None:
+        run = json.loads(json.dumps(DLL_RUN))
+        run["observation"]["launch"].update(export="xlAutoOpen", export_reason="entry-point export")
+        self.assertEqual(dict(run_facts(run))["Launched"],
+                         "as a DLL, hosted by rundll32.exe; export xlAutoOpen (entry-point export)")
+
+    def test_a_program_a_loader_failure_and_a_run_still_going(self) -> None:
+        program = {"exit_code": 3221225781,
+                   "observation": {"launch": {"hosted": False}, "sample_exited": True}}
+        rows = dict(run_facts(program))
+        self.assertEqual(rows["Launched"], "directly, as a program")
+        self.assertIn("did not run: Windows could not load it, 0xC0000135", rows["Ended"])
+        still = {"exit_code": -1, "observation": {"sample_exited": False}}
+        self.assertEqual(dict(run_facts(still))["Ended"],
+                         "still running when the observation window closed")
+
+    def test_no_dynamic_run_says_nothing(self) -> None:
+        self.assertEqual(run_facts(None), [])
+        self.assertEqual(run_facts({}), [])
+
+    def test_the_page_draws_it(self) -> None:
+        verdict = {"band": "Single Observation", "verdict": "Needs Review", "severity": "Medium",
+                   "domain": "malware", "evidence": [], "coverage": {}, "modules_run": ["dynamic"]}
+        page = render_verdict_report(verdict, case_name="c", run=run_facts(DLL_RUN))
+        self.assertIn("<h2>How the sample ran</h2>", page)
+        self.assertIn("DllMain only: no export called", page)
+        self.assertNotIn("How the sample ran", render_verdict_report(verdict, case_name="c"))
+
+
+class _Var:
+    def __init__(self, value="-"):
+        self.value = value
+
+    def get(self):
+        return self.value
+
+    def set(self, value):
+        self.value = value
+
+
+class _Text:
+    def __init__(self):
+        self.content = ""
+
+    def configure(self, **_k):
+        pass
+
+    def delete(self, *_a):
+        self.content = ""
+
+    def insert(self, _where, text):
+        self.content += text
+
+
+class TheWindowsOwnMethods(unittest.TestCase):
+    def setUp(self) -> None:
+        import gui.unified_report_window as uw
+
+        self.uw = uw
+        self.root = Path(tempfile.mkdtemp())
+        self.dialogs = []
+        self._saved = uw.messagebox
+        uw.messagebox = types.SimpleNamespace(
+            showinfo=lambda t, m="", **k: self.dialogs.append(("info", m)),
+            showwarning=lambda t, m="", **k: self.dialogs.append(("warning", m)),
+            showerror=lambda t, m="", **k: self.dialogs.append(("error", m)))
+
+    def tearDown(self) -> None:
+        self.uw.messagebox = self._saved
+        shutil.rmtree(self.root, ignore_errors=True)
+
+    def _window(self, case_dir):
+        W = self.uw.UnifiedReportWindow
+        w = types.SimpleNamespace(parent=None, case_dir=None, output_report_path=None,
+                                  detected_artifacts={}, verdict_tile=None)
+        for name in ("case_path_var", "status_var", "case_name_var", "modules_var",
+                     "report_path_var", "overall_verdict_var"):
+            setattr(w, name, _Var())
+        w.artifacts_text, w.summary_text, w.preview_text = _Text(), _Text(), _Text()
+        w.lift = w.focus_force = w.after = lambda *a, **k: None
+        for name, attr in vars(W).items():
+            if callable(attr) and not name.startswith("__") and not name.startswith("_build_ui") \
+                    and name != "_build_top_banner":
+                setattr(w, name, types.MethodType(attr, w))
+        w.case_path_var.set(str(case_dir))
+        return w
+
+    def _dll_case(self):
+        case = self.root / "dll-case"
+        run = case / "dynamic_analysis" / "dynamic_runs" / "r1" / "metadata"
+        run.mkdir(parents=True)
+        (run / "dynamic_run_summary.json").write_text(json.dumps(DLL_RUN), encoding="utf-8")
+        (case / "combined_verdict.json").write_text(json.dumps({
+            "band": "Single Observation", "verdict": "Needs Review", "severity": "Medium",
+            "domain": "malware", "evidence": [], "coverage": {}, "modules_run": ["dynamic"]}),
+            encoding="utf-8")
+        return case
+
+    def test_the_report_and_the_summary_say_how_it_ran(self) -> None:
+        case = self._dll_case()
+        w = self._window(case)
+        w._scan_case_dir()
+        self.assertIn("How the sample ran:", w.summary_text.content)
+        self.assertIn("DllMain only", w.summary_text.content)
+        w._generate_report()
+        page = (case / "unified_report" / "unified_report.html").read_text(encoding="utf-8")
+        self.assertIn("<h2>How the sample ran</h2>", page)
+
+    def test_open_report_folder_creates_nothing(self) -> None:
+        case = self._dll_case()
+        w = self._window(case)
+        w._scan_case_dir()
+        w._open_report_folder()
+        self.assertFalse((case / "unified_report").exists())
+        self.assertEqual(self.dialogs[-1][0], "info")
+
+    def test_a_case_with_only_request_records_has_the_api_tester(self) -> None:
+        case = self.root / "api-case"
+        (case / "api_analysis" / "requests").mkdir(parents=True)
+        (case / "api_analysis" / "requests" / "20261201_000000_000000_GET_v1.json").write_text(
+            json.dumps({"module": "manual_api_tester", "verdict": {"verdict": "Needs Review"}}),
+            encoding="utf-8")
+        self.assertTrue(detect_artifacts(case)["Manual API Tester"]["found"])
+
+
+if __name__ == "__main__":
+    unittest.main()

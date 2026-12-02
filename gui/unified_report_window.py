@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
+from dynamic_analysis.run_progress import run_facts
 from static_triage_engine.verdict_report import render_verdict_report
 from gui import theme as T
 from gui.components import Card, HeaderBar, RoundedButton, ScrolledText, StatTile, card_title
@@ -418,6 +419,10 @@ class UnifiedReportWindow(tk.Toplevel):
 
             summary_lines.append("")
 
+        run = run_facts(self._latest_dynamic_summary())
+        if run:
+            summary_lines += ["How the sample ran:"] + [f"  - {label}: {text}" for label, text in run] + [""]
+
         self._set_text(self.artifacts_text, "\n".join(artifact_lines) if artifact_lines else "No artifacts detected.")
         self._set_text(self.summary_text, "\n".join(summary_lines) if summary_lines else "Nothing found yet.")
         self.status_var.set(f"Scanned case folder: {case_dir}")
@@ -522,6 +527,7 @@ class UnifiedReportWindow(tk.Toplevel):
             "extension_score": extension_score,
             "modules": self.detected_artifacts,
             "findings": findings,
+            "run": run_facts(dynamic_summary),
         }
 
         report_dir = self.case_dir / "unified_report"
@@ -591,6 +597,9 @@ class UnifiedReportWindow(tk.Toplevel):
             case_name=str(data.get("case_name", "")),
             case_path=str(data.get("case_path", "")),
             module_artifacts=data.get("modules") or {},
+            # How the sample ran -- a DLL's host and export, the exit, the
+            # window -- which the page never said (`run_progress.run_facts`).
+            run=data.get("run") or [],
         )
 
     def _open_report_folder(self):
@@ -599,7 +608,11 @@ class UnifiedReportWindow(tk.Toplevel):
             return
 
         report_dir = self.case_dir / "unified_report"
-        report_dir.mkdir(parents=True, exist_ok=True)
+        # Looking is not writing: this made the folder it then opened, empty.
+        if not report_dir.exists():
+            messagebox.showinfo("Open Report Folder",
+                                f"No report has been generated for this case yet:\n{report_dir}")
+            return
 
         try:
             if os.name == "nt":

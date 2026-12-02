@@ -198,9 +198,16 @@ def extension_summary_candidates(case_dir: Path) -> list[Path]:
 
 
 def api_summary_candidates(case_dir: Path) -> list[Path]:
+    """The export's latest record, then the newest per-request record.
+
+    Since 1 Dec every completed request writes a record under
+    `api_analysis/requests/` whether or not it was exported; a case with only
+    those used to read "Manual API Tester: NOT FOUND" here.
+    """
     return [
         case_dir / "api_analysis" / "manual_api_latest.json",
         case_dir / "api" / "manual_api_latest.json",
+        *_newest_glob(case_dir / "api_analysis" / "requests", "*.json"),
     ]
 
 
