@@ -62,10 +62,13 @@ MODULES = [
 #: for the case; the column is the verdict now -- the case's saved one on its
 #: row, each module's own on the rows under it.
 CASE_COLUMN = ("Case", 240)
+#: Verdict fits the longest verdict the model gives, "No Findings, Coverage
+#: Incomplete" -- what a fresh install reads -- which 170 cut off (2 Dec). The
+#: width came out of Modules and Status, so the table is as wide as it was.
 TEST_COLUMNS = [
-    ("verdict", "Verdict", 170, "w"),
-    ("modules", "Modules", 180, "w"),
-    ("status", "Status", 200, "w"),
+    ("verdict", "Verdict", 220, "w"),
+    ("modules", "Modules", 150, "w"),
+    ("status", "Status", 180, "w"),
     ("when", "Last run", 130, "w"),
     ("subject", "Subject", 360, "w"),
 ]

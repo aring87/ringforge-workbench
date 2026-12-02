@@ -1,6 +1,6 @@
 # RingForge Workbench
 
-[![Release](https://img.shields.io/badge/release-v1.12.0-blue)](https://github.com/aring87/ringforge-workbench/releases)
+[![Release](https://img.shields.io/badge/release-v1.13.0-blue)](https://github.com/aring87/ringforge-workbench/releases)
 [![Platform](https://img.shields.io/badge/platform-Windows-0078D6)](https://github.com/aring87/ringforge-workbench)
 [![Python](https://img.shields.io/badge/python-3.12-yellow)](https://www.python.org/)
 [![Analysis](https://img.shields.io/badge/analysis-static%20%7C%20dynamic%20%7C%20api%20%7C%20spec%20%7C%20browser%20extension-orange)](https://github.com/aring87/ringforge-workbench)
@@ -54,7 +54,7 @@ The results shown are real, not mock-ups. The sample is njRAT `515d1070878b`, fr
 
 | | |
 |---|---|
-| ![The launcher](docs/images/launcher.png)<br>**Launcher.** The six analysis modules, and saved cases with their scores. | ![Static Analysis](docs/images/static-analysis.png)<br>**Static Analysis.** The pipeline, its console, and the result for one sample. |
+| ![The launcher](docs/images/launcher.png)<br>**Launcher.** The six analysis modules, and saved cases with their verdicts. | ![Static Analysis](docs/images/static-analysis.png)<br>**Static Analysis.** The pipeline, its console, and the result for one sample. |
 | ![Unified Report](docs/images/unified-report.png)<br>**Unified Report.** Every module's artifacts for a case, and one overall verdict. | ![Spec Analysis](docs/images/spec-analysis.png)<br>**Spec Analysis.** Endpoint inventory, auth, and findings for an OpenAPI spec. |
 | ![Case Verdict report](docs/images/case-verdict-report.png)<br>**Case Verdict report.** The band, and each kind of evidence in plain words: what was seen, and how much of it. | ![Static report](docs/images/static-report.png)<br>**Static report.** Hashes, signing, YARA, capa, and the reasoning behind the static verdict. |
 | ![Manual API Tester](docs/images/api-analysis.png)<br>**Manual API Tester.** Send a request and score the response for risk indicators. | |
@@ -65,9 +65,9 @@ The results shown are real, not mock-ups. The sample is njRAT `515d1070878b`, fr
 
 | Field | Value |
 |---|---|
-| Version | `v1.12.0` |
-| Release Name | Standalone |
-| Release Type | Feature, packaging and correctness release |
+| Version | `v1.13.0` |
+| Release Name | Measured |
+| Release Type | The v1 finish line: measured, polished, documented |
 | Platform Focus | Windows analysis environment |
 | Language | Python |
 | License | MIT |
@@ -542,6 +542,27 @@ failure mode this project is built against:
 
 Each was found by measurement rather than review, and each is written up with
 the reading it replaced.
+
+---
+
+## What's New in v1.13.0
+
+`v1.13.0` is the v1 finish line in [`docs/ROADMAP.md`](docs/ROADMAP.md),
+*The end, defined*. The full notes are
+[`docs/releases/v1.13.0.md`](docs/releases/v1.13.0.md); in short:
+
+- **Measured with the rules frozen, on corpora no rule was tuned on.** On the
+  second held-out corpus, 88.9% of 108 executed malware samples and 24.2% of
+  99 executed benign ones band Corroborated or stronger.
+- **Every module used on real cases, and fixed where that showed a defect.**
+  Spec, extension and API work each gets a case of its own and sits beside a
+  sample's verdict rather than in it; every window saves the case verdict; the
+  launcher lists every case with it.
+- **Coverage is stricter.** A collector that did not run is reported as not
+  collected, never as clean.
+- **The documentation was checked against this build.** `docs/SCORING.md` now
+  opens with the model as it ships, and a test holds its category table to the
+  code.
 
 ---
 

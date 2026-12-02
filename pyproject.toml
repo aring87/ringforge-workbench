@@ -17,7 +17,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ringforge-workbench"
-version = "1.12.0"
+version = "1.13.0"
 description = "Static, dynamic, API-spec and browser-extension triage with one corroboration-based verdict model"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -66,7 +66,7 @@ ringforge-scan = "static_triage_engine.static_triage_cli:main"
 ringforge-gui = "gui.__main__:main"
 
 [project.urls]
-Documentation = "https://github.com/aring/ringforge-workbench/blob/main/README.md"
+Documentation = "https://github.com/aring87/ringforge-workbench/blob/main/README.md"
 
 [tool.setuptools.packages.find]
 where = ["."]

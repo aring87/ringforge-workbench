@@ -55,7 +55,8 @@ What remains is the polish pass and the docs, not new detectors.
 4. **Every module has had its second polish pass** (step 4). **Met 2 Dec.**
 5. **The docs describe what is actually there**: `USER_GUIDE.md`,
    `SCORING.md` and `INSTALL.md` checked against the v1 build, and a
-   tagged release.
+   tagged release. **2 Dec: the docs are checked and fixed, and v1.13.0 is
+   prepared; the tag waits** (HANDOFF, *Pick up here — 2 Dec, item 5*).
 
 That is a finish line for **a research workbench you run yourself**.
 **Replacing Procmon, Autorunsc and Npcap (step 5) is planned for after

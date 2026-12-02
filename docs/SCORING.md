@@ -9,6 +9,95 @@ built.** Phases 0 through 4b are done and marked so below. The reasoning is left
 as it was written — including the two places the design was wrong and the tests
 said so — because how a decision was reached outlasts the decision.
 
+**Start with *The model as v1 ships it*, next.** It is what the code does
+today, checked against it on 2 Dec. Everything after it is the record, and
+where the record describes code as current it means the code on the date it
+gives.
+
+---
+
+## The model as v1 ships it
+
+**Every module reports categories; the band counts the ones present.** A
+category fires once however much backs it. `collected: false` means its
+collector did not run, and it is reported as unknown, never as absent.
+
+    counted categories present          severity   band
+    none                                Low        No Evidence
+    one, not strong                     Medium     Single Observation
+    two, or one strong                  High       Corroborated
+    three or more, or two strong        High       Strongly Corroborated
+    nothing collected at all            Unknown    Nothing Collected
+
+**The verdict is the band in words, by domain.** A case is in the malware
+domain when static, dynamic or extension ran, and the posture domain when
+only spec or api did. The words are in *The bands* below.
+
+**Four verdicts narrow No Evidence,** checked in this order. None of them
+moves the band:
+1. **Findings Not Scored** (severity Unknown): only categories that are
+   reported and not counted are present.
+2. **No Findings, Coverage Incomplete:** a counted collector was dark.
+3. **Low Suspicion:** the context score is over 10. Malware domain only
+   (agreed 2 Dec).
+4. **Benign / Clean Baseline:** malware domain, and dynamic ran.
+
+**VirusTotal moves the band once, and only up to Needs Review.** Five or more
+engines calling the file malicious, where the local severity is Low or
+Unknown, floor it at Single Observation (Needs Review), never higher, with
+the reason recorded as third-party dissent rather than local evidence.
+
+**Kept apart in a sample's case** (static or dynamic ran): spec and api are
+banded on their own into `posture`, and an extension into `extension`. The
+headline is the sample's alone. The API tester's requests pool: a category is
+present if any request showed it.
+
+**The score describes; it never bands.** Context is capped at 15, and each
+present category adds 20, a strong one 15 more.
+
+**Every category, and when it is strong** (`verdict/tests/test_scoring_doc.py`
+fails if this table and the code disagree):
+
+| Module | Category | Strong when |
+|---|---|---|
+| static | `invalid_signature` | never: a signature present that does not verify |
+| static | `stripped_metadata` | never: version-info fields empty, unless signed and timestamped |
+| static | `obfuscated_managed_code` | never: 20% or more of a .NET assembly's identifiers renamed |
+| static | `high_entropy_sections` | never: an executable section at entropy 7.5 or more |
+| static | `deceptive_file_identity` | a double extension or a right-to-left override |
+| static | `known_malware_signature` | a family-named YARA rule, or three distinct rules |
+| static | `dangerous_capability` | six high-signal capa behaviours; present at four |
+| static | `embedded_network_indicators` | **reported, not counted**: as common in ordinary software as in malware |
+| dynamic | `packed_payload` | three memory-only YARA rules |
+| dynamic | `process_injection` | two injection events, or any hollowing route |
+| dynamic | `credential_access_or_tampering` | three high-severity Sysmon events |
+| dynamic | `persistence_installed` | two persistence entries |
+| dynamic | `payload_dropped` | two suspicious dropped files |
+| dynamic | `external_contact` | contact on an unusual port |
+| dynamic | `scripted_execution` | two suspicious script blocks |
+| spec | `unauthenticated_sensitive_endpoint` | a sensitive endpoint with no auth anywhere |
+| spec | `destructive_admin_surface` | never: declared auth exempted from a destructive admin route |
+| spec | `destructive_endpoint_without_declared_auth` | never |
+| spec | `unrestricted_upload` | never |
+| spec | `plaintext_transport` | never: an `http://` server that is not loopback or private |
+| extension | `broad_host_access` | never |
+| extension | `high_risk_permission` | two high-risk permissions, or `debugger` or `nativeMessaging` |
+| extension | `credential_surface` | credential access across every site, with `cookies` or credential code |
+| extension | `dynamic_code_execution` | dynamic code under a CSP allowing `unsafe-eval` |
+| extension | `external_control_surface` | any site may message it |
+| api | `credential_disclosure` | a credential in the body |
+| api | `cleartext_transport` | cleartext carrying a credential |
+| api | `implementation_disclosure` | never |
+| api | `permissive_sharing` | wildcard CORS with credentials allowed |
+
+**The held-out measurements used the rules at tag `heldout2-rules-92350f1`**
+(22 Nov); their results open `docs/ROADMAP.md`, *The roadmap from 10 Nov*.
+Since then the rules changed only where the user agreed, each measured first
+and recorded in HANDOFF by date: what counts as not collected, for static and
+dynamic (1 Dec); the spec category above, and spec, API and extension banded
+apart from a sample (1 Dec); and Low Suspicion for the malware domain only
+(2 Dec).
+
 ---
 
 ## The decision
@@ -45,10 +134,10 @@ own notes say it: *absence of a category means it was not observed, which is not
 the same as it not happening*. That is this project's governing rule everywhere
 else, and the static engine currently has no way to express it.
 
-### What the current code actually does, for the record
+### What the code did before this, for the record
 
-Three things are wrong today, and they are wrong in ways that produce answers
-rather than errors:
+Three things were wrong, in ways that produced answers rather than errors.
+All three are gone (Phase 4b):
 
 - **`calculate_combined_score` sums three sub-scores and clamps to 100.** Static
   caps at 40, dynamic at 30, spec at the rest.
@@ -210,6 +299,12 @@ The current rules are additive facets. Grouped into claims:
 | `capa_density` | **context score only** | — never a category |
 | `yara_incomplete`, `api_analysis_incomplete` | **`collected: false`** on the categories they cover | — |
 
+**Two rows changed on 27 Aug, and two categories were added later.**
+`dangerous_capability` was rebuilt on capa's behaviour namespaces, and
+`embedded_network_indicators` is reported and not counted; then came
+`obfuscated_managed_code` and `high_entropy_sections`. *The model as v1 ships
+it* has all eight as they are.
+
 Note what the last two rows do. `capa_density` is volume by definition and
 becomes context. The two `_incomplete` rules already exist because someone hit
 this problem and expressed it as a score adjustment; under the contract they
@@ -271,9 +366,8 @@ up here — 1 Dec night, Spec Analysis closed*.
 
 ### `api` and `extension`
 
-Not yet examined. They must land on the same contract before the combiner is
-called finished, and until they do they report `collected: false` rather than
-contributing silence.
+Done in Phase 3b, below: five extension and four API categories on the same
+contract.
 
 ---
 
@@ -304,7 +398,8 @@ edit rather than after.
 Nothing above is reversible by config, so `combined_score.json` carries
 `score_model: "corroboration-v1"` and the old writer stays for one release
 emitting both. A reader that finds neither field is reading output from before
-this note.
+this note. (The verdict went to `combined_verdict.json` instead, and Phase 4b
+removed the old writer: nothing writes `combined_score.json` now.)
 
 ---
 

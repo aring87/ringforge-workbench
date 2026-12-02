@@ -41,30 +41,39 @@ asks capa what the code is *capable* of. It is safe to point at anything.
 You will get a verdict like this:
 
 ```text
-band     : No Evidence
-severity : Low
-verdict  : No Indicators Found
+verdict   : No Indicators Found
+severity  : Low
+band      : No Evidence
 ```
 
 or this:
 
 ```text
-band     : Corroborated
-severity : High
-verdict  : Elevated Attention
+verdict   : Elevated Attention
+severity  : High
+band      : Corroborated
 ```
 
-or — and this is the one to understand — this:
+or — and these are the ones to understand — this:
 
 ```text
-band     : Nothing Collected
-severity : Unknown
-verdict  : Insufficient Coverage
+verdict   : No Findings, Coverage Incomplete
+severity  : Low
+band      : No Evidence
+coverage  : INCOMPLETE — known_malware_signature not checked
 ```
 
-That last one does not mean the file is clean. It means **the tool could not
-see enough to have an opinion**, usually because a collector was missing. Never
-read it as a pass.
+```text
+verdict   : Insufficient Coverage
+severity  : Unknown
+band      : Nothing Collected
+```
+
+Neither means the file is clean. The first found nothing but could not look
+everywhere: on a fresh install it is what every file reads until the YARA rules
+are installed ([INSTALL.md](INSTALL.md), *YARA rules*). The second means **the
+tool could not see enough to have an opinion** at all. Never read either as a
+pass.
 
 To actually *run* a sample and watch what it does, you need a virtual machine
 and some extra tools — see [dynamic analysis](#dynamic-analysis-step-by-step).
@@ -87,8 +96,8 @@ not the same as four quiet tools agreeing.
 | **Nothing Collected** | Nothing ran, or everything that ran failed. **No conclusion is possible.** |
 | **No Evidence** | Collectors ran and found nothing of concern. |
 | **Single Observation** | One thing looked wrong. Nothing else backed it up. |
-| **Corroborated** | Several independent categories agreed. |
-| **Strongly Corroborated** | Many agreed, including strong indicators. |
+| **Corroborated** | Two independent categories agreed, or one strong enough to stand alone. |
+| **Strongly Corroborated** | Three or more agreed, or two strong ones did. |
 
 **Single Observation is the band people misread.** It is not "a bit
 suspicious". It means exactly one signal fired and nothing corroborated it —
@@ -137,7 +146,7 @@ at, so the sentence changes to say so:
 | **No Findings, Coverage Incomplete** | Nothing fired, but a detector was dark. Not a clean bill of health |
 | **Benign / Clean Baseline** | Nothing found *and the sample was actually run*. Only available when dynamic analysis contributed |
 | **Low Suspicion** | Nothing crossed the bar, but enough accumulated to mention. The malware question only: a spec or API case where nothing was found reads No Weaknesses Found however much it saw |
-| **Findings Not Scored** | Something was seen by a module whose false-positive rate is not calibrated, so it is reported without being scored |
+| **Findings Not Scored** | The only thing seen is a kind of evidence that is reported but not counted, because it turns up as often in ordinary software. Today that is network indicators embedded in a file |
 
 `Benign / Clean Baseline` is the strongest thing this tool will say, and it is
 deliberately unavailable to static analysis alone. Reading a file can establish
@@ -215,18 +224,21 @@ persistence changes, and memory dumps scanned with YARA.
 ### API Analysis — is this endpoint leaking?
 
 Send a request to an HTTP endpoint by hand and have the response scored:
-missing security headers, verbose errors, tokens or keys echoed back, data
-exposure. Asks the posture question, not the malware one.
+credentials or tokens in the body, cleartext transport, verbose errors, server
+and framework versions given away, wildcard CORS, and cookies missing their
+flags. Asks the posture question, not the malware one.
 
 ### Spec Analysis — is this API design risky?
 
-Point it at an OpenAPI or Swagger definition. It surfaces unauthenticated
-endpoints, weak or undocumented auth schemes, and dangerous operations.
+Point it at an OpenAPI or Swagger definition. It surfaces sensitive endpoints
+with no authentication, destructive or admin routes left outside the declared
+authentication, unrestricted uploads, and servers on plain `http://`.
 
 ### Browser Extension Analysis — what can this extension reach?
 
-Reads a Chrome or Edge extension's manifest and code: permissions, host
-access, remote code loading, and obfuscation.
+Reads a Chrome or Edge extension's manifest and code: which sites it can
+reach, high-risk permissions, access to cookies and credentials, code it
+evaluates at runtime, and who outside it may send it commands.
 
 ### Unified Report — one answer
 
@@ -252,10 +264,11 @@ single verdict rather than five. This is what you show someone else.
 ## Static analysis, step by step
 
 1. Open **Static Analysis**.
-2. **Browse...** and pick a file.
+2. **Browse** and pick a file.
 3. Optionally set a case name. Otherwise it is named after the sample.
-4. Run it. Steps tick over as they complete.
-5. The report opens when it is done.
+4. **Run Analysis**. The Pipeline steps tick over as they complete.
+5. When it is done the Results fill in, and **Static Report** at the bottom
+   opens the report.
 
 **What you will see in the report:** an identification section (hashes, type,
 signature), what the file is capable of, the strings and network indicators
@@ -275,8 +288,11 @@ Scan something harmless first so you know what normal looks like:
 .\ringforge.exe combine cases\learning --pretty
 ```
 
-Expect **No Evidence / Low / No Indicators Found** — a signed Microsoft binary
-with no concerning capabilities. Now you have a baseline for comparison.
+With capa and the YARA rules installed, expect **No Indicators Found / Low /
+No Evidence**: a signed Microsoft binary with no concerning capabilities. Now
+you have a baseline for comparison. Before the YARA rules are installed it
+reads **No Findings, Coverage Incomplete**, which is the tool saying what it
+could not check.
 
 ---
 
@@ -301,7 +317,7 @@ Open **Dynamic Analysis** and read two lines at the top.
 **The Telemetry line** lists each collector:
 
 ```text
-Sysmon: ready | Capture: ready | FakeNet: not installed | Memory: ready
+Sysmon: ready  |  Capture: ready  |  FakeNet: not installed  |  Memory: ready  |  Mem YARA: ready
 ```
 
 `not installed` means that evidence will not be collected, and the verdict will
@@ -311,12 +327,15 @@ say so via `uncollected_categories`. Fix it with
 **The containment strip** below it is the important one:
 
 ```text
-NOT CONTAINED: One IPv4 default route plus an IPv6 default route.
+NOT CONTAINED - WILL NOT DETONATE: 2 network egress paths - disable all but one adapter
 ```
 
-If it says that, **stop**. The sample can reach the internet: it can phone
-home, pull a second stage, or attack something. It re-reads the network every
-four seconds, so it is describing right now — not when you opened the window.
+If it says that, the sample could reach the internet: phone home, pull a
+second stage, or attack something. **The window will not run it** until the
+strip reads `Contained: no default route`. It refuses on physical hardware
+too (`PHYSICAL HARDWARE - WILL NOT DETONATE`), since a workstation's network
+cannot be judged contained. It re-reads the network every four seconds, so it
+describes right now, not when you opened the window.
 
 Contain it from the **host**, never inside the guest:
 
@@ -358,15 +377,21 @@ Everything lands in a case folder beside the executable:
 
 ```text
 cases\<case name>\
-    summary.json                 the static result
     combined_verdict.json        the pooled verdict: saved by every module's window
                                  when it finishes, `ringforge combine`, and the
                                  Unified Report
-    static_analysis\             hashes, metadata, strings, YARA, capa output
+    static_analysis\             the Static window's run: summary.json, hashes,
+                                 metadata, strings, YARA, capa, iocs.json and
+                                 iocs.csv, report.html
     dynamic_analysis\            Procmon capture, events, Sysmon, packets,
                                  memory dumps, persistence diff, HTML report
-    iocs\                        extracted URLs, IPs, domains
+    spec_analysis\  browser_extension_analysis\  api_analysis\
+                                 the other modules' results
+    unified_report\              the Unified Report
 ```
+
+`ringforge scan` writes the static files at the top of the case folder instead
+of in `static_analysis\`. Everything reads both.
 
 `combined_verdict.json` is the file to keep. It records not just the verdict
 but **what produced it** — the analyzer version, the commit, library versions,

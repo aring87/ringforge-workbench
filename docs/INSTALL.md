@@ -24,7 +24,7 @@ guest. There is no Linux or macOS path.
 |---|---|---|
 | OS | Windows 10 or 11 | Windows 10 or 11 **in a VM** |
 | Administrator | Not required | Required |
-| Disk | ~250 MB for the zip | ~2 GB with all tools and rule sets |
+| Disk | About 110 MB for the zip | ~2 GB with all tools and rule sets |
 | Python | None (zip) or 3.12+ (source) | Same |
 | Network | Only for VirusTotal enrichment | Contained — see below |
 
@@ -39,22 +39,21 @@ infected your workstation.
 
 ### 1. Download and check it
 
-Take `RingForge-v1.12.0-win64.zip` and the matching `.sha256` from the
+Take `RingForge-v1.13.0-win64.zip` and the matching `.sha256` from the
 [releases page](https://github.com/aring87/ringforge-workbench/releases).
 Verify before unzipping:
 
 ```powershell
-Get-FileHash .\RingForge-v1.12.0-win64.zip -Algorithm SHA256
-Get-Content .\RingForge-v1.12.0-win64.zip.sha256
+(Get-FileHash .\RingForge-v1.13.0-win64.zip -Algorithm SHA256).Hash -eq (Get-Content .\RingForge-v1.13.0-win64.zip.sha256).Split()[0]
 ```
 
-The hashes must match. **The binary is unsigned**, so this is the only
+It must print `True`. **The binary is unsigned**, so this is the only
 integrity check you get — see Troubleshooting for what Windows will say.
 
 ### 2. Unzip somewhere writable
 
 ```powershell
-Expand-Archive .\RingForge-v1.12.0-win64.zip -DestinationPath C:\
+Expand-Archive .\RingForge-v1.13.0-win64.zip -DestinationPath C:\
 ```
 
 That gives you `C:\RingForge\`.
@@ -73,6 +72,7 @@ C:\RingForge\
     licenses\               licence text for every library inside the bundle
     LICENSE                 this project, MIT
     THIRD-PARTY-NOTICES.md  what it depends on and under what terms
+    README.md, INSTALL.md, TOOL_SETUP.md   the documentation
     tools\                  capa and FLOSS in a release build, plus what you install
     cases\                  created on first run
 ```
@@ -153,19 +153,26 @@ ringforge --help              # the command line
 python -m pytest -m "not slow" -q
 ```
 
-The suite should report about 1,666 passing with a couple of dozen deselected.
-Tests that need `cases/` or `tools/` skip rather than fail.
+The suite should report about 2,430 passing, about ten skipped and fourteen
+deselected. Tests that need `cases/` or `tools/` skip rather than fail, and
+the emulator's tests are not collected without the `emulation` extra.
 
 ### 5. Optional: build your own executable
 
 ```powershell
-pip install pyinstaller
+pip install pyinstaller==6.15.0 lief==1.0.0
 python -m PyInstaller ringforge.spec --noconfirm
 ```
 
+Those are the versions a release is built with. `lief` is optional, but
+without it every scan's LIEF Analysis step fails with "No module named
+'lief'", and the verdict reports `lief` as `null` where a release reports its
+version.
+
 Output is `dist\RingForge\`. The spec stamps the version and commit into the
 build, because a frozen build has neither git history nor package metadata, and
-every verdict records what produced it.
+every verdict records what produced it. A build of your own carries capa and
+FLOSS only if `tools\capa` and `tools\floss` hold them with their licence text.
 
 ---
 
@@ -174,8 +181,9 @@ every verdict records what produced it.
 Nothing else needs installing. Use any executable you do not mind scanning —
 `C:\Windows\System32\notepad.exe` is a fine first target.
 
-**GUI:** open **Static Analysis**, click **Browse...**, pick the file, run it.
-The report opens when it finishes.
+**GUI:** open **Static Analysis**, click **Browse**, pick the file, and click
+**Run Analysis**. When it finishes the Results fill in, and **Static Report**
+at the bottom opens the report.
 
 **Command line:**
 
@@ -184,10 +192,21 @@ The report opens when it finishes.
 .\ringforge.exe combine cases\firsttest --pretty
 ```
 
-The second command prints the banded verdict. On a clean Windows binary expect
-**No Evidence** or **Insufficient Coverage**. The latter is not a failure — it
-means too few collectors ran to justify a conclusion, and keeping that separate
-from "nothing found" is the point of the scoring model.
+The second command prints the verdict. **On a fresh install expect**:
+
+```text
+verdict   : No Findings, Coverage Incomplete
+severity  : Low
+band      : No Evidence
+coverage  : INCOMPLETE — known_malware_signature not checked
+```
+
+That is not a failure. Nothing was found, but the YARA rules are not installed
+yet (see *YARA rules* below), so the tool will not say the file is clean. A
+build of your own, with no `tools\capa`, also lists `dangerous_capability`.
+Once capa and the rules are there, notepad reads **No Indicators Found**.
+Keeping "nothing found" apart from "could not look" is the point of the
+scoring model.
 
 Output lands in `cases\firsttest\`: the JSON verdict, an HTML report, extracted
 IOCs, and whatever each collector produced.
@@ -279,7 +298,11 @@ In the guest, **elevated**:
 powershell -ExecutionPolicy Bypass -File .\scripts\bootstrap_tools.ps1 -AddExclusions
 ```
 
-That installs Sysmon, Wireshark/Npcap, FakeNet-NG, ProcDump, UPX and capa.
+That installs Sysmon, Wireshark/Npcap, FakeNet-NG, ProcDump, UPX and capa,
+turns on crash dumps and PowerShell ScriptBlock logging, and then runs the
+workbench's own preflight checks so you see what the Dynamic Analysis window
+will report. **It refuses to run on what looks like physical hardware** unless
+given `-Force`: three of those install kernel drivers.
 `-AddExclusions` adds Defender exclusions for `tools\` — FakeNet-NG is reliably
 flagged as a HackTool and will otherwise be quarantined mid-install.
 
@@ -370,9 +393,11 @@ Two roots to keep straight, because a frozen build makes them different:
 2. Check the **Telemetry** line. Every collector you installed should read
    `ready`. Anything reading `not installed` is not where
    [TOOL_SETUP.md](TOOL_SETUP.md) says it should be.
-3. Check the **containment strip** below it. If it says **NOT CONTAINED**, stop
-   and fix that. It re-reads the network every four seconds, so it is telling
-   you about now rather than about when the window opened.
+3. Check the **containment strip** below it. It must read **Contained: no
+   default route**. Anything reading **WILL NOT DETONATE** (not contained, or
+   physical hardware) means the window will refuse to run the sample until it
+   is fixed. It re-reads the network every four seconds, so it is telling you
+   about now rather than about when the window opened.
 4. Choose a sample and a timeout. Start with something benign and known.
 5. **Run Dynamic Analysis.**
 6. When it finishes, open **Unified Report** to pool every module that ran on
@@ -396,12 +421,15 @@ In the second output, check:
 - **`provenance.analyzer.version`** and **`.commit`** — both non-null. Null in
   a frozen build means a verdict nobody can trace back to a build.
 - **`provenance.analyzer.tools`** — every library shows a version. A `null`
-  means its metadata is missing, and this field is how you know whether a
-  collector could see what it claims to.
+  means the library is not in your build: in a release that is a defect, and
+  in a build of your own it is usually `lief` (see *Optional: build your own
+  executable*). This field is how you know whether a collector could see what
+  it claims to.
 - **`provenance.collectors.yara.rules_compiled`** — greater than zero.
   `rule_file_count` counts files on disk and says nothing about whether any of
   them compiled; a rule set that never loaded read as a clean scan for a
-  fortnight because that count was the only number recorded.
+  fortnight because that count was the only number recorded. Before the rules
+  are installed it is `null`, and `error` says where they were looked for.
 - **`modules_absent`** and **`uncollected_categories`** — what did not run.
 
 From source, the suite is the better check:

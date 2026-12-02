@@ -205,5 +205,32 @@ class ThePagesScrollInsteadOfSqueezing(unittest.TestCase):
         self.assertTrue(app.launcher_page.overflows())
 
 
+class TheLaunchersVerdictColumn(unittest.TestCase):
+    """Every verdict the model can give fits the column (2 Dec).
+
+    Seen in the frozen build: "No Findings, Coverage Incomplete" -- what every
+    file reads on a fresh install -- showed as "No Findings, Coverage Inco".
+    """
+
+    def test_the_longest_verdict_fits(self) -> None:
+        import re
+
+        from gui.launcher import TEST_COLUMNS
+        from verdict.model import DOMAIN_VERDICTS
+        from verdict.saved_cases import NOT_COMBINED
+
+        root = _root_or_skip(self)
+        model = (REPO / "verdict" / "model.py").read_text(encoding="utf-8")
+        words = {w for table in DOMAIN_VERDICTS.values() for w in table.values()}
+        words |= set(re.findall(r'\bverdict = "([^"]+)"', model)) | {NOT_COMBINED}
+        self.assertIn("No Findings, Coverage Incomplete", words)
+
+        font = tkfont.Font(root=root, font=T.f_body())
+        width = dict((key, w) for key, _h, w, _a in TEST_COLUMNS)["verdict"]
+        widest = max(words, key=font.measure)
+        # The cell's own padding, either side.
+        self.assertLessEqual(font.measure(widest) + 16, width, widest)
+
+
 if __name__ == "__main__":
     unittest.main()
