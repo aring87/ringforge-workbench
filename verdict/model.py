@@ -232,8 +232,12 @@ CONTEXT_ONLY_CATEGORIES: dict[str, str] = {
 #: whether a service is exposed. The distinction decides which sentence a reader
 #: is shown; it changes nothing the model computes.
 #:
-#: A case touching both is framed as malware, because in that case the file is
-#: the subject and the API it talks to is evidence about the file.
+#: A case touching both *was* framed as malware, on the reasoning that the file
+#: is the subject and the API it talks to is evidence about the file. Measured
+#: on 1 Dec that does not hold: a spec pooled into a benign sample's case raised
+#: Corroborated or stronger from 14.4% to 38.8%. Since then `verdict.combine`
+#: bands the posture modules apart, into `posture`, whenever a malware module
+#: ran, so `band` here only ever sees one question at a time from a case.
 MALWARE_MODULES = frozenset({"static", "dynamic", "extension"})
 POSTURE_MODULES = frozenset({"spec", "api"})
 

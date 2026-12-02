@@ -342,6 +342,10 @@ One module at a time, each closed in HANDOFF before the next starts:
           `destructive_endpoint_without_declared_auth`, which moves 32 of 300.
         * "Needs Review" or above on the 300 went from 138 to 160. Petstore is
           "Needs Review".
+      * **Asked by the user, measured, agreed:** a spec or API test in a
+        sample's case is banded apart (`posture`) instead of pooled into the
+        sample's malware verdict. Pooled, benign cases at Corroborated or
+        stronger went from 14.4% to 38.8% over 799 real cases x 300 specs.
       * **Left:** the Unified Report bands a spec-only case with the additive
         display score; that is the Unified Report item.
       * HANDOFF, *Pick up here — 1 Dec night, Spec Analysis closed*.

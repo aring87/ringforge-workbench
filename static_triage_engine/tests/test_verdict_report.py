@@ -182,5 +182,47 @@ class ThePageIsSelfContained(unittest.TestCase):
         self.assertIn("&lt;script&gt;", page)
 
 
+class APostureVerdictBandedApart(unittest.TestCase):
+    """A spec in a sample's case has its own verdict since 1 Dec, on the page."""
+
+    @staticmethod
+    def _shared():
+        from verdict import Category
+        from verdict.combine import combine
+
+        def cat(name, module, present=False, collected=True):
+            return Category(name=name, module=module, collected=collected, present=present,
+                            strong=False, detail="", reason=f"{name} observed" if present else "")
+
+        return combine({
+            "static": ([cat("stripped_metadata", "static", present=True)], 0),
+            "dynamic": ([cat("process_injection", "dynamic")], 0),
+            "spec": ([cat("destructive_endpoint_without_declared_auth", "spec", present=True)], 0),
+        })
+
+    def test_the_page_shows_it_and_says_it_did_not_move_the_verdict(self) -> None:
+        page = render_verdict_report(self._shared(), case_name="shared")
+        self.assertIn("The API's posture, banded apart", page)
+        self.assertIn("did\n        not move the verdict above", page)
+        self.assertIn("destructive_endpoint_without_declared_auth observed", page)
+
+    def test_the_spec_row_does_not_read_did_not_run(self) -> None:
+        page = render_verdict_report(self._shared(), case_name="shared")
+        row = re.search(r"<tr><th>spec</th><td>(.*?)</td></tr>", page)
+        self.assertIsNotNone(row)
+        self.assertNotIn("did not run", row.group(1))
+
+    def test_the_command_line_summary_names_it(self) -> None:
+        from ringforge.cli import _summarise
+
+        text = _summarise(self._shared())
+        self.assertIn("verdict   : Needs Review", text)
+        self.assertIn("posture   : Needs Review (Single Observation), from spec, banded apart", text)
+
+    def test_a_case_with_one_question_has_no_such_section(self) -> None:
+        page = render_verdict_report(_verdict(), case_name="one")
+        self.assertNotIn("banded apart", page)
+
+
 if __name__ == "__main__":
     unittest.main()

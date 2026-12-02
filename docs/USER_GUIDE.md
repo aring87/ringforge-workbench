@@ -110,6 +110,12 @@ The band translated into plain language. It depends on what was being asked:
 Static, dynamic and browser-extension work ask the malware question. API and
 spec analysis ask the posture question.
 
+**The two are never mixed into one verdict.** A spec gets a case of its own,
+named after it, unless you type a case name in the main window. If a case does
+hold both a sample and an API spec or API test, the sample's verdict comes
+from the sample alone, and the API's posture verdict is shown beside it, under
+"banded apart".
+
 **The No Evidence row has more than one wording, and the difference is the
 point.** "Nothing was found" is a weaker claim when something was not looked
 at, so the sentence changes to say so:

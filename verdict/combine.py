@@ -28,6 +28,8 @@ from verdict.model import (
     CONTEXT_ONLY_CATEGORIES,
     SCORE_MODEL,
     Category,
+    MALWARE_MODULES,
+    POSTURE_MODULES,
     band,
     coverage,
 )
@@ -94,6 +96,50 @@ def categories_from_json(entries: Iterable[Mapping[str, Any]] | None) -> list[Ca
 
 
 def combine(
+    contributions: Mapping[str, Any],
+    third_party_dissent: bool = False,
+    dissent_detail: str = "",
+    context_only: Mapping[str, str] | None = None,
+) -> dict[str, Any]:
+    """One verdict for a case, with posture banded apart from malware.
+
+    **Agreed by the user, 1 Dec.** This pooled every module into one band, and
+    a case touching both questions was framed as malware "because the file is
+    the subject and the API it talks to is evidence about the file". Measured,
+    that is not what a shared case holds. Over the 799 real static+dynamic cases
+    paired with the 300 APIs.guru specs, a spec pooled into a benign sample's
+    case raised Corroborated or stronger from 14.4% to 38.8% (malware 83.7% to
+    89.9%), and a spec that failed to parse made almost every case
+    coverage-incomplete. An API's design says nothing about whether a program
+    is hostile.
+
+    So when a malware module ran, the headline is banded on the malware
+    modules alone, and the posture modules (`spec`, `api`) are banded on their
+    own into `result["posture"]`: a full verdict of the same shape, worded for
+    the posture question. Their categories, coverage and VirusTotal dissent do
+    not touch the headline. They still appear in `modules_run` and
+    `subscores`, which say what ran and how much it looked at, and
+    `banded_apart` names them. A case with only posture modules, or only
+    malware modules, is exactly as before.
+    """
+    contributions = dict(contributions or {})
+    posture = {m: v for m, v in contributions.items() if m in POSTURE_MODULES}
+    others = {m: v for m, v in contributions.items() if m not in POSTURE_MODULES}
+    if not posture or not MALWARE_MODULES.intersection(others):
+        return _pool(contributions, third_party_dissent, dissent_detail, context_only)
+
+    result = _pool(others, third_party_dissent, dissent_detail, context_only)
+    apart = _pool(posture, False, "", context_only)
+    ran_apart = [m for m in apart["modules_run"] if m in POSTURE_MODULES]
+    result["posture"] = apart
+    result["banded_apart"] = ran_apart
+    result["modules_run"] = sorted(set(result["modules_run"]) | set(ran_apart))
+    result["modules_absent"] = [m for m in result["modules_absent"] if m not in ran_apart]
+    result["subscores"] = {**result["subscores"], **apart["subscores"]}
+    return result
+
+
+def _pool(
     contributions: Mapping[str, Any],
     third_party_dissent: bool = False,
     dissent_detail: str = "",

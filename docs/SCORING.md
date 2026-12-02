@@ -494,8 +494,14 @@ The band is neutral and stable. The verdict is looked up from the band plus the
 domain, and the domain is read off which modules ran — no new input, no
 configuration, nothing to keep in step.
 
-A case touching both domains is framed as malware, because there the file is the
-subject and the API it talks to is evidence about the file.
+A case touching both domains *was* framed as malware, on the reasoning that the
+file is the subject and the API it talks to is evidence about the file.
+**Changed 1 Dec, agreed by the user:** when a malware module ran, the posture
+modules (`spec`, `api`) are banded apart, into `posture` in
+`combined_verdict.json`, and do not touch the malware verdict. Measured over the
+799 real static+dynamic cases paired with 300 real specs, pooling raised benign
+cases at Corroborated or stronger from 14.4% to 38.8%. See HANDOFF, *Pick up
+here — 1 Dec night, Spec Analysis closed*.
 
 Three things follow, and each of them is a small win rather than a cost:
 

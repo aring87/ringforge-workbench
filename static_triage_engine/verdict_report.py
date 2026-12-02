@@ -171,7 +171,10 @@ def _coverage_block(verdict: Mapping[str, Any]) -> str:
     ran = list(verdict.get("modules_run", []) or [])
     absent = list(verdict.get("modules_absent", []) or [])
     uncollected = list(verdict.get("uncollected_categories", []) or [])
-    coverage = verdict.get("coverage", {}) or {}
+    # A posture module banded apart keeps its coverage in `posture`; without
+    # this its row would read "did not run".
+    posture = verdict.get("posture") if isinstance(verdict.get("posture"), Mapping) else {}
+    coverage = {**(verdict.get("coverage", {}) or {}), **(posture.get("coverage", {}) or {})}
     complete = bool(verdict.get("coverage_complete", True))
 
     rows = []
@@ -206,6 +209,42 @@ def _coverage_block(verdict: Mapping[str, Any]) -> str:
         <h2>What was looked at</h2>
         {warning}
         <table class="data-table">{''.join(rows)}</table>
+      </section>"""
+
+
+def _posture_block(verdict: Mapping[str, Any]) -> str:
+    """The API's posture, when it shares a case with a sample.
+
+    **Banded apart, and said so** (agreed 1 Dec). A spec or API test in a
+    sample's case used to be pooled into the malware verdict above; measured,
+    that raised benign cases to Corroborated or stronger from 14.4% to 38.8%.
+    Its own verdict is shown here, worded for the question it answers, and it
+    did not move the one above.
+    """
+    posture = verdict.get("posture")
+    if not isinstance(posture, Mapping):
+        return ""
+    modules = ", ".join(_e(m) for m in verdict.get("banded_apart", []) or [])
+    evidence = posture.get("evidence", []) or []
+    items = "".join(
+        f"<div class='card-alert'><div class='section-head'>{_e(e.get('name'))}"
+        f" <span class='label'>{_e(e.get('module'))}</span></div>"
+        f"<p>{_e(e.get('reason'))}</p></div>"
+        for e in evidence)
+    incomplete = ("" if posture.get("coverage_complete", True) else
+                  "<p><strong>Coverage incomplete:</strong> "
+                  + ", ".join(_e(u) for u in posture.get("uncollected_categories", []) or [])
+                  + " could not be checked.</p>")
+    sev_class = severity_class_for_label(str(posture.get("severity") or posture.get("band") or ""))
+    return f"""
+      <section class="card">
+        <h2>The API's posture, banded apart</h2>
+        <div class="verdict {sev_class}">{_e(posture.get('verdict', 'No verdict'))}</div>
+        <p class="muted">From {modules or 'the posture modules'}: whether the API is
+        exposed, not whether the sample is hostile. It is banded on its own and did
+        not move the verdict above.</p>
+        {incomplete}
+        {items or "<p class='muted'>No category fired.</p>"}
       </section>"""
 
 
@@ -290,6 +329,7 @@ def render_verdict_report(
     body_html = f"""
   {_verdict_block(verdict)}
   {_evidence_block(verdict)}
+  {_posture_block(verdict)}
   {_coverage_block(verdict)}
   {_context_only_block(verdict)}
   {_third_party_block(third_party)}

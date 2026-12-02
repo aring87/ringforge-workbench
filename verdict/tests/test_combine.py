@@ -41,10 +41,12 @@ class CategoriesPoolAndScoresDoNot(unittest.TestCase):
         self.assertEqual(result["verdict"], "Elevated Attention")
 
     def test_three_across_three_modules_is_likely_malicious(self) -> None:
+        # Three malware modules. Until 1 Dec the third here was a spec, and a
+        # spec finding no longer counts towards a sample's verdict (below).
         result = combine({
             "static": ([_cat("known_malware_signature", "static", present=True)], 0),
             "dynamic": ([_cat("process_injection", "dynamic", present=True)], 0),
-            "spec": ([_cat("plaintext_transport", "spec", present=True)], 0),
+            "extension": ([_cat("remote_code_loading", "extension", present=True)], 0),
         })
 
         self.assertEqual(result["verdict"], "Likely Malicious")
@@ -113,6 +115,83 @@ class AModuleThatDidNotRunIsAbsent(unittest.TestCase):
         })
 
         self.assertEqual(result["verdict"], "No Findings, Coverage Incomplete")
+
+
+class PostureIsBandedApart(unittest.TestCase):
+    """Agreed 1 Dec: a spec or API test in a sample's case gets its own verdict.
+
+    Pooled, a spec in a benign sample's case raised Corroborated or stronger
+    from 14.4% to 38.8% over the 799 real cases paired with 300 real specs. An
+    API's design says nothing about whether a program is hostile.
+    """
+
+    SAMPLE = {
+        "static": ([_cat("stripped_metadata", "static", present=True)], 3),
+        "dynamic": ([_cat("process_injection", "dynamic")], 5),
+    }
+    SPEC = ([_cat("destructive_endpoint_without_declared_auth", "spec", present=True),
+             _cat("plaintext_transport", "spec")], 2)
+
+    def test_a_spec_finding_does_not_move_the_samples_verdict(self) -> None:
+        alone = combine(self.SAMPLE)
+        shared = combine({**self.SAMPLE, "spec": self.SPEC})
+
+        self.assertEqual(alone["verdict"], "Needs Review")
+        for key in ("band", "verdict", "severity", "counts", "evidence",
+                    "coverage_complete", "uncollected_categories", "domain"):
+            self.assertEqual(shared[key], alone[key], key)
+
+    def test_pooled_it_would_have_corroborated(self) -> None:
+        # What the shared case said before: two kinds of evidence "agreeing",
+        # one about the file and one about an API.
+        from verdict.combine import _pool
+        pooled = _pool({**self.SAMPLE, "spec": self.SPEC})
+        self.assertEqual(pooled["verdict"], "Elevated Attention")
+
+    def test_the_spec_gets_its_own_verdict_beside_it(self) -> None:
+        shared = combine({**self.SAMPLE, "spec": self.SPEC})
+        apart = combine({"spec": self.SPEC})
+
+        self.assertEqual(shared["banded_apart"], ["spec"])
+        self.assertEqual(shared["posture"]["domain"], "posture")
+        self.assertEqual(shared["posture"]["verdict"], apart["verdict"])
+        self.assertEqual(shared["posture"]["verdict"], "Needs Review")
+        self.assertIn("spec", shared["modules_run"])
+        self.assertNotIn("spec", shared["modules_absent"])
+        self.assertEqual(shared["subscores"], {"static": 3, "dynamic": 5, "spec": 2})
+
+    def test_a_spec_that_did_not_parse_leaves_the_samples_coverage_alone(self) -> None:
+        failed = ([_cat("destructive_endpoint_without_declared_auth", "spec", collected=False)], 0)
+        shared = combine({**self.SAMPLE, "spec": failed})
+
+        self.assertTrue(shared["coverage_complete"])
+        self.assertEqual(shared["verdict"], "Needs Review")
+        self.assertFalse(shared["posture"]["coverage_complete"])
+        self.assertEqual(shared["posture"]["verdict"], "Insufficient Coverage")
+
+    def test_virustotal_dissent_is_about_the_file_not_the_api(self) -> None:
+        clean = {"static": ([_cat("stripped_metadata", "static")], 0)}
+        shared = combine({**clean, "spec": ([_cat("plaintext_transport", "spec")], 0)},
+                         third_party_dissent=True, dissent_detail="12 engines")
+
+        self.assertTrue(shared["dissent_floor_applied"])
+        self.assertFalse(shared["posture"]["dissent_floor_applied"])
+
+    def test_cases_with_one_question_are_unchanged(self) -> None:
+        for contributions in ({"spec": self.SPEC},
+                              {"spec": self.SPEC, "api": ([_cat("missing_security_headers", "api")], 0)},
+                              self.SAMPLE):
+            with self.subTest(modules=sorted(contributions)):
+                result = combine(contributions)
+                self.assertNotIn("posture", result)
+                self.assertNotIn("banded_apart", result)
+
+    def test_the_api_tester_is_banded_apart_too(self) -> None:
+        api = ([_cat("missing_security_headers", "api", present=True)], 0)
+        shared = combine({**self.SAMPLE, "api": api})
+
+        self.assertEqual(shared["verdict"], "Needs Review")
+        self.assertEqual(shared["banded_apart"], ["api"])
 
 
 class SerialisedCategoriesRebuild(unittest.TestCase):
