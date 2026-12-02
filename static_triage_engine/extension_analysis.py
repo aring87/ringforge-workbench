@@ -424,6 +424,10 @@ def analyze_extension(
     from verdict.combine import combine
 
     result = combine({"extension": (cats, context)})
+    # The whole answer, serialised, so a saved result can be banded again
+    # without the source tree (which, for a ZIP or CRX, was a temp folder).
+    from dataclasses import asdict
+    result["categories"] = [asdict(c) for c in cats]
     result["facts"] = manifest_facts(manifest)
     result["sources"] = sources or {}
     result["notes"] = [c.reason for c in cats if c.present] or [

@@ -3,13 +3,19 @@ from __future__ import annotations
 import json
 import shutil
 import tempfile
-import zipfile
 from pathlib import Path
 from datetime import datetime
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 from static_triage_engine.extension_analysis import analyze_extension
 from static_triage_engine.extension_report import build_extension_report
+from static_triage_engine.extension_source import (
+    export_record,
+    find_manifest,
+    load_manifest,
+    summary_fields,
+    unpack,
+)
 from gui import theme as T
 from gui.components import Card, HeaderBar, RoundedButton, ScrolledText, StatTile, card_title
 from gui.styles import apply_window_theme
@@ -54,6 +60,9 @@ class ExtensionAnalysisWindow(tk.Toplevel):
         self.current_working_dir = None
         self.current_manifest_path = None
         self.current_manifest = None
+        # `analyze_extension`'s whole answer for the extension on screen; what
+        # is saved is built from it, not copied off the screen.
+        self.current_result = None
 
         self.source_var = tk.StringVar(value="")
         self.status_var = tk.StringVar(value="Ready")
@@ -596,35 +605,31 @@ class ExtensionAnalysisWindow(tk.Toplevel):
 
         source_path = Path(source)
         if not source_path.exists():
+            self._show_failure(f"Path not found: {source_path}")
             messagebox.showerror("Extension Analysis", f"Path not found:\n{source_path}")
             return
 
         try:
             self._cleanup_temp()
 
+            # Reading the input is `static_triage_engine.extension_source`: a
+            # CRX's payload from memory, a manifest as Chrome reads it (a BOM
+            # and comments allowed), and a folder of several extensions refused
+            # rather than analysed by whichever sorted first.
             if source_path.is_dir():
                 working_dir = source_path
             else:
-                suffix = source_path.suffix.lower()
-                if suffix == ".zip":
-                    working_dir = self._extract_zip(source_path)
-                elif suffix == ".crx":
-                    working_dir = self._extract_crx(source_path)
-                else:
-                    raise ValueError("Unsupported file type. Use a folder, .zip, or .crx")
+                self._temp_dir = Path(tempfile.mkdtemp(prefix="ringforge_ext_"))
+                working_dir = unpack(source_path, self._temp_dir)
 
-            manifest_path = self._find_manifest(working_dir)
-            if manifest_path is None:
-                raise FileNotFoundError("manifest.json was not found in the selected extension source.")
+            manifest_path = find_manifest(working_dir)
 
-            # If the user selected a parent folder and we found a manifest deeper inside,
-            # treat the manifest's parent as the actual extension root. This keeps reports,
-            # file inventory, and source scanning focused on the extension itself.
-            if source_path.is_dir() and manifest_path.parent != working_dir:
+            # A manifest found deeper inside makes its folder the extension's
+            # root, so the file list and the source scan are of the extension.
+            if manifest_path.parent != working_dir:
                 working_dir = manifest_path.parent
 
-            with manifest_path.open("r", encoding="utf-8") as f:
-                manifest = json.load(f)
+            manifest = load_manifest(manifest_path)
 
             self.current_source = working_dir if source_path.is_dir() else source_path
             self.current_working_dir = working_dir
@@ -655,94 +660,51 @@ class ExtensionAnalysisWindow(tk.Toplevel):
             self.status_var.set(f"Analyzed: {source_path}")
             self._bring_to_front()
         except Exception as e:
+            self._show_failure(str(e))
             messagebox.showerror("Extension Analysis", f"Analysis failed:\n{e}")
-            self.status_var.set("Analysis failed")
             self._bring_to_front()
 
-    def _extract_zip(self, zip_path: Path) -> Path:
-        temp_dir = Path(tempfile.mkdtemp(prefix="ringforge_ext_"))
-        self._temp_dir = temp_dir
-        with zipfile.ZipFile(zip_path, "r") as zf:
-            zf.extractall(temp_dir)
-        return temp_dir
+    #: The summary fields, `extension_source.summary_fields` key -> variable.
+    _SUMMARY_VARS = (
+        ("name", "name_var"), ("version", "version_var"),
+        ("description", "description_var"), ("manifest_version", "manifest_version_var"),
+        ("permissions", "permissions_var"), ("host_permissions", "host_permissions_var"),
+        ("background", "background_var"), ("content_scripts", "content_scripts_var"),
+        ("web_resources", "web_resources_var"),
+        ("externally_connectable", "externally_connectable_var"),
+        ("update_url", "update_url_var"), ("commands", "commands_var"), ("csp", "csp_var"),
+    )
 
-    def _extract_crx(self, crx_path: Path) -> Path:
-        temp_dir = Path(tempfile.mkdtemp(prefix="ringforge_ext_"))
-        self._temp_dir = temp_dir
+    def _show_failure(self, reason: str) -> None:
+        """Clear the screen of the last extension and say what went wrong.
 
-        data = crx_path.read_bytes()
-        if len(data) < 16 or data[:4] != b"Cr24":
-            raise ValueError("Invalid CRX file header.")
-
-        version = int.from_bytes(data[4:8], "little")
-
-        if version == 2:
-            pub_len = int.from_bytes(data[8:12], "little")
-            sig_len = int.from_bytes(data[12:16], "little")
-            zip_start = 16 + pub_len + sig_len
-        elif version == 3:
-            header_len = int.from_bytes(data[8:12], "little")
-            zip_start = 12 + header_len
-        else:
-            raise ValueError(f"Unsupported CRX version: {version}")
-
-        zip_bytes = data[zip_start:]
-        zip_path = temp_dir / "extension.zip"
-        zip_path.write_bytes(zip_bytes)
-
-        with zipfile.ZipFile(zip_path, "r") as zf:
-            zf.extractall(temp_dir)
-
-        return temp_dir
-
-    def _find_manifest(self, root: Path):
-        direct = root / "manifest.json"
-        if direct.exists():
-            return direct
-
-        matches = sorted(root.rglob("manifest.json"))
-
-        if not matches:
-            return None
-
-        if len(matches) == 1:
-            return matches[0]
-
-        # Prefer the shallowest manifest if multiple are found.
-        # This avoids randomly picking a deeply nested test/helper manifest.
-        matches.sort(key=lambda p: (len(p.relative_to(root).parts), str(p).lower()))
-        return matches[0]
+        A failure used to leave the previous extension's name, verdict, file
+        list and notes on screen under a status of "Analysis failed", and its
+        result was still what Save JSON and Save HTML wrote.
+        """
+        self.current_source = self.current_working_dir = None
+        self.current_manifest_path = self.current_manifest = self.current_result = None
+        self.current_file_inventory = []
+        for _key, var in self._SUMMARY_VARS:
+            getattr(self, var).set("-")
+        self.risk_score_var.set("-")
+        self.risk_verdict_var.set("-")
+        self.risk_severity_var.set("")
+        self.file_count_var.set("0")
+        self.loaded_name_var.set("-")
+        self._update_risk_visuals("")
+        self._set_file_list(["No files loaded yet."])
+        self._set_text(self.risk_text, f"Analysis failed: {reason}")
+        self._set_text(self.preview_text, "Select a file on the left to preview its contents.")
+        self._set_text(self.manifest_text, "Manifest contents will appear here after loading an extension.")
+        self.status_var.set(f"Analysis failed: {reason.splitlines()[0] if reason else ''}")
 
     def _populate_summary(self, manifest: dict):
-        name = manifest.get("name", "-")
-        version = manifest.get("version", "-")
-        description = manifest.get("description", "-")
-        manifest_version = manifest.get("manifest_version", "-")
-
-        permissions = manifest.get("permissions", [])
-        host_permissions = manifest.get("host_permissions", [])
-        background = manifest.get("background", {})
-        content_scripts = manifest.get("content_scripts", [])
-        web_resources = manifest.get("web_accessible_resources", [])
-        externally_connectable = manifest.get("externally_connectable", None)
-        update_url = manifest.get("update_url", "-")
-        commands = manifest.get("commands", {})
-        csp = manifest.get("content_security_policy", "-")
-
-        self.name_var.set(str(name))
-        self.version_var.set(str(version))
-        self.description_var.set(str(description))
-        self.manifest_version_var.set(str(manifest_version))
-        self.permissions_var.set(self._summarize_list(permissions))
-        self.host_permissions_var.set(self._summarize_list(host_permissions))
-        self.background_var.set(self._summarize_background(background))
-        self.content_scripts_var.set(self._summarize_content_scripts(content_scripts))
-        self.web_resources_var.set(self._summarize_web_resources(web_resources))
-        self.externally_connectable_var.set("Present" if externally_connectable else "Not set")
-        self.update_url_var.set(str(update_url))
-        self.commands_var.set(", ".join(commands.keys()) if isinstance(commands, dict) and commands else "-")
-        self.csp_var.set(self._summarize_csp(csp))
-        self.loaded_name_var.set(str(name) if str(name).strip() else "Unnamed extension")
+        fields = summary_fields(manifest, list_limit=8)
+        for key, var in self._SUMMARY_VARS:
+            getattr(self, var).set(fields[key])
+        name = fields["name"]
+        self.loaded_name_var.set(name if name.strip() else "Unnamed extension")
 
     def _populate_file_inventory(self, working_dir: Path):
         files = []
@@ -804,6 +766,7 @@ class ExtensionAnalysisWindow(tk.Toplevel):
         The engine emits `corroboration-v1` categories now, and this draws them.
         """
         result = analyze_extension(working_dir, manifest)
+        self.current_result = result
 
         self.risk_score_var.set(str(result["score"]))
         self.risk_verdict_var.set(result["verdict"])
@@ -902,7 +865,7 @@ class ExtensionAnalysisWindow(tk.Toplevel):
         return latest_json, latest_html
         
     def _open_latest_report(self):
-        html_path = self._get_report_dir() / "browser_extension_report.html"
+        html_path = self._get_report_dir(create=False) / "browser_extension_report.html"
 
         if not html_path.exists():
             messagebox.showinfo(
@@ -924,54 +887,28 @@ class ExtensionAnalysisWindow(tk.Toplevel):
             )
 
     def _build_export_data(self):
-        manifest_text = ""
-        risk_notes_text = ""
+        """`extension_source.export_record`: from the manifest and the engine.
+
+        This read the screen back -- the permission list cut at eight, the
+        verdict as a label's text -- and carried none of the engine's
+        categories. Only the file preview still comes off the screen, because
+        it is whatever file the analyst has open.
+        """
         preview_text = ""
-
-        try:
-            manifest_text = self.manifest_text.get("1.0", "end").strip()
-        except Exception:
-            pass
-
-        try:
-            risk_notes_text = self.risk_text.get("1.0", "end").strip()
-        except Exception:
-            pass
-
         try:
             preview_text = self.preview_text.get("1.0", "end").strip()
         except Exception:
             pass
 
-        return {
-            "source_path": str(self.current_source) if self.current_source else "",
-            "working_directory": str(self.current_working_dir) if self.current_working_dir else "",
-            "manifest_path": str(self.current_manifest_path) if self.current_manifest_path else "",
-            "summary": {
-                "name": self.name_var.get(),
-                "version": self.version_var.get(),
-                "description": self.description_var.get(),
-                "manifest_version": self.manifest_version_var.get(),
-                "permissions": self.permissions_var.get(),
-                "host_permissions": self.host_permissions_var.get(),
-                "background": self.background_var.get(),
-                "content_scripts": self.content_scripts_var.get(),
-                "web_resources": self.web_resources_var.get(),
-                "externally_connectable": self.externally_connectable_var.get(),
-                "update_url": self.update_url_var.get(),
-                "commands": self.commands_var.get(),
-                "csp": self.csp_var.get(),
-                "risk_score": self.risk_score_var.get(),
-                "risk_verdict": self.risk_verdict_var.get(),
-                "risk_severity": self.risk_severity_var.get(),
-                "files_found": self.file_count_var.get(),
-            },
-            "risk_notes": risk_notes_text.splitlines() if risk_notes_text else [],
-            "file_inventory": list(self.current_file_inventory or []),
-            "manifest": self.current_manifest if isinstance(self.current_manifest, dict) else {},
-            "preview_text": preview_text,
-            "manifest_text": manifest_text,
-        }
+        return export_record(
+            source=self.current_source,
+            working_dir=self.current_working_dir,
+            manifest_path=self.current_manifest_path,
+            manifest=self.current_manifest if isinstance(self.current_manifest, dict) else {},
+            result=self.current_result or {},
+            file_inventory=self.current_file_inventory or [],
+            preview_text=preview_text,
+        )
 
     def _export_json_as(self):
         if not self.current_manifest:
@@ -1083,7 +1020,13 @@ class ExtensionAnalysisWindow(tk.Toplevel):
         return "extension_case"
 
 
-    def _get_case_dir(self) -> Path:
+    def _get_case_dir(self, create: bool = True) -> Path:
+        """The case folder; made only when there is something to write.
+
+        Open Latest Report and Open Report Folder used to make it, so pressing
+        either before any analysis left `extension_case\\browser_extension_analysis`
+        behind and opened it, empty.
+        """
         project_root = app_root()
 
         case_root = (
@@ -1091,12 +1034,11 @@ class ExtensionAnalysisWindow(tk.Toplevel):
             if hasattr(self.parent, "case_root_var") and self.parent.case_root_var.get().strip()
             else project_root / "cases"
         )
-
-        case_root.mkdir(parents=True, exist_ok=True)
-
         case_dir = case_root / self._current_case_name()
-        case_dir.mkdir(parents=True, exist_ok=True)
+        if not create:
+            return case_dir
 
+        case_dir.mkdir(parents=True, exist_ok=True)
         try:
             self.parent.case_dir_detected = case_dir
         except Exception:
@@ -1105,9 +1047,10 @@ class ExtensionAnalysisWindow(tk.Toplevel):
         return case_dir
 
 
-    def _get_report_dir(self) -> Path:
-        report_dir = self._get_case_dir() / "browser_extension_analysis"
-        report_dir.mkdir(parents=True, exist_ok=True)
+    def _get_report_dir(self, create: bool = True) -> Path:
+        report_dir = self._get_case_dir(create) / "browser_extension_analysis"
+        if create:
+            report_dir.mkdir(parents=True, exist_ok=True)
         return report_dir
 
     def _get_report_basename(self) -> str:
@@ -1122,7 +1065,11 @@ class ExtensionAnalysisWindow(tk.Toplevel):
         return safe.strip("_") or "extension_analysis"
 
     def _open_report_folder(self):
-        report_dir = self._get_report_dir()
+        report_dir = self._get_report_dir(create=False)
+        if not report_dir.exists():
+            messagebox.showinfo("Open Reports",
+                                "No report folder yet. Analyze an extension first.", parent=self)
+            return
         try:
             import os
             if os.name == "nt":
@@ -1174,48 +1121,8 @@ class ExtensionAnalysisWindow(tk.Toplevel):
         except Exception:
             pass
 
-    def _summarize_list(self, value):
-        if not value:
-            return "-"
-        if isinstance(value, list):
-            return ", ".join(str(x) for x in value[:8]) + (" ..." if len(value) > 8 else "")
-        return str(value)
-
-    def _summarize_background(self, background):
-        if not background:
-            return "-"
-        if isinstance(background, dict):
-            service_worker = background.get("service_worker")
-            page = background.get("page")
-            scripts = background.get("scripts")
-            if service_worker:
-                return f"service_worker: {service_worker}"
-            if page:
-                return f"page: {page}"
-            if scripts:
-                return f"scripts: {', '.join(scripts)}"
-        return str(background)
-
-    def _summarize_content_scripts(self, content_scripts):
-        if not content_scripts:
-            return "-"
-        if isinstance(content_scripts, list):
-            return f"{len(content_scripts)} entry(s)"
-        return str(content_scripts)
-
-    def _summarize_web_resources(self, web_resources):
-        if not web_resources:
-            return "-"
-        if isinstance(web_resources, list):
-            return f"{len(web_resources)} entry(s)"
-        return str(web_resources)
-
-    def _summarize_csp(self, csp):
-        if not csp:
-            return "-"
-        if isinstance(csp, dict):
-            return json.dumps(csp, ensure_ascii=False)
-        return str(csp)
+    # The `_summarize_*` helpers are `extension_source.summary_fields` now,
+    # shared with the saved file, which no longer cuts lists at eight.
 
     def _cleanup_temp(self):
         if self._temp_dir and self._temp_dir.exists():
