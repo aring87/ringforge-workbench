@@ -173,6 +173,26 @@ is the single most important habit to build.
 Each card in the window is a different question. They write into the same case
 folder, and **Unified Report** pools them.
 
+**Saved Cases**, under the cards, lists every case in the case output root:
+- **Each case is one row,** with its saved verdict. Expand the row to see what
+  each module recorded: every dynamic run, the static summary, the spec, the
+  extension, and the newest API request.
+- **"not combined yet"** means no case verdict has been saved in that folder.
+  Select the case and open **Unified Report**, which combines and saves it.
+- **Red marks a run whose sample never ran** (Windows could not load it), and a
+  static run that stopped before writing its summary.
+- **"still running at the end"** is not a failure. The sample was still running
+  when the observation window closed.
+- **Times are local.**
+
+Selecting a case before opening **Dynamic Analysis** or **Unified Report**
+opens that module on the case. The other modules name their own case after what
+they analyse. The case's sample is handed to Dynamic Analysis only if it is on
+this machine; a run in the guest records the guest's path.
+
+If the window is shorter than the page, the page scrolls instead of shrinking
+the table. The Static Analysis window scrolls the same way.
+
 ### Static Analysis — what is this file?
 
 Reads the file without running it. Hashes, PE and .NET metadata, digital

@@ -312,6 +312,44 @@ def overall_percent(states: Iterable[str]) -> int:
 # What the window says when the run ends
 # ---------------------------------------------------------------------------
 
+def _ending(summary: Mapping[str, Any]) -> tuple[str | None, int | None]:
+    """How a run ended, one way for the case page and the launcher's table."""
+    code = exit_code_of(summary)
+    if _flag(summary.get("cancelled")):
+        return "cancelled", code
+    if did_not_load(summary):
+        return "did_not_load", code
+    if sample_exited(summary) is False:
+        return "still_running", code
+    if code is not None:
+        return "exited", code
+    return None, code
+
+
+def run_ending(summary: Mapping[str, Any] | None) -> tuple[str, bool]:
+    """A run's ending in a few words, and whether the sample never ran.
+
+    **For the launcher's table, which printed the raw exit code in red.**
+    `exit -1` -- 333 of the 842 rows on 1 Dec -- is a sample still running
+    when the window closed, which is not a failure; `exit 3762504530` is a
+    .NET sample's own crash (0xE0434352), the run's record of what it did.
+    Only a run whose sample never ran, or that the analyst cancelled, is
+    flagged.
+    """
+    if not isinstance(summary, Mapping) or not summary:
+        return "", False
+    kind, code = _ending(summary)
+    if kind == "cancelled":
+        return "cancelled", True
+    if kind == "did_not_load":
+        return f"did not run: {exit_code_text(code)}", True
+    if kind == "still_running":
+        return "still running at the end", False
+    if kind == "exited":
+        return f"exited {exit_code_text(code)}", False
+    return "", False
+
+
 def run_facts(summary: Mapping[str, Any] | None) -> list[tuple[str, str]]:
     """How the sample ran, as `(label, text)` rows for a case page.
 
@@ -349,14 +387,14 @@ def run_facts(summary: Mapping[str, Any] | None) -> list[tuple[str, str]]:
     elif launch:
         rows.append(("Launched", "directly, as a program"))
 
-    code = exit_code_of(summary)
-    if _flag(summary.get("cancelled")):
+    kind, code = _ending(summary)
+    if kind == "cancelled":
         rows.append(("Ended", "cancelled by the analyst"))
-    elif did_not_load(summary):
+    elif kind == "did_not_load":
         rows.append(("Ended", f"did not run: Windows could not load it, {exit_code_text(code)}"))
-    elif sample_exited(summary) is False:
+    elif kind == "still_running":
         rows.append(("Ended", "still running when the observation window closed"))
-    elif code is not None:
+    elif kind == "exited":
         rows.append(("Ended", f"exited with {exit_code_text(code)}"))
 
     elapsed = observation.get("elapsed_seconds")

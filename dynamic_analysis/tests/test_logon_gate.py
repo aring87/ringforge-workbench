@@ -249,6 +249,25 @@ class ArmOrderingTests(unittest.TestCase):
         gate.assert_called_once_with(False)
         self.assertTrue(result["gate"]["changed"])
 
+    def test_a_script_that_is_not_there_registers_nothing_and_leaves_the_gate(self) -> None:
+        """The default path is a source checkout's `scripts/`, which neither
+        the wheel nor the exe ships (decided 1 Dec)."""
+        with TemporaryDirectory() as tmp:
+            with mock.patch("dynamic_analysis.logon_capture._run") as run, \
+                 mock.patch("dynamic_analysis.logon_capture.set_autologon") as gate:
+                result = arm(tmp, r"C:\p.exe", gate_logon=True,
+                             script_path=Path(tmp) / "not-there.py")
+
+        self.assertFalse(result["ok"])
+        self.assertIn("not-there.py", result["stderr"])
+        run.assert_not_called()
+        gate.assert_not_called()
+
+    def test_the_script_passes_its_own_path(self) -> None:
+        source = (Path(__file__).resolve().parents[2] / "scripts" / "logon_capture.py").read_text(
+            encoding="utf-8")
+        self.assertIn("script_path=Path(__file__).resolve()", source)
+
 
 if __name__ == "__main__":
     unittest.main()

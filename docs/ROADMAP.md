@@ -402,14 +402,31 @@ One module at a time, each closed in HANDOFF before the next starts:
         the page.
       * HANDOFF, *Pick up here — 1 Dec, Unified Report closed*.
 - [ ] Launcher / main window, plus `logon_capture.py`'s default path in
-      `scripts/`
-      * Found 1 Dec in passing: the launcher's saved-tests list still
-        reads `combined_score.json`, the name retired for
-        `combined_verdict.json`. Nothing writes it now, so only case
-        folders from before that change get a combined row.
-      * The main window's minimum size (1240x940) leaves the Console and
-        Results cards a sliver each, and hides the Results tiles' values.
-        This was already so on `7c076fe`.
+      `scripts/`. **2 Dec: the window is done; one proposal waits.**
+      * **Used, not read:** the real launcher's methods driven over 1,709
+        real case folders, before (`02704f6`) and after: every row selected,
+        and handed to the Dynamic window and the Unified Report. The real
+        Static window and launcher were screenshotted at their minimum and
+        screen sizes.
+      * **Fixed:**
+        * No spec, extension or API case, and no CLI static half, was listed.
+        * No row showed a verdict; "Score" was retired numbers, and the case
+          row read `combined_score.json`.
+        * Rows were named after their files, so 7 selections opened another
+          case.
+        * The Dynamic window was handed guest sample paths, or the previous
+          case's sample.
+        * 570 rows were red, 333 of them samples still running.
+        * Times mixed UTC and local; the badge counted rows.
+        * The Unified Report ignored the selection.
+        * At minimum size the table was 1 px, and the Static window's Results
+          tiles were cut off: both pages scroll now.
+        * `logon_capture.arm` registers nothing for a script that is not
+          there.
+      * **Proposed, waiting:** the Spec, Extension and API windows save the
+        case verdict at the end of a run, as Static and Dynamic do. Until
+        then, those 822 cases read "not combined yet" in the launcher.
+      * HANDOFF, *Pick up here — 2 Dec, Launcher*.
 
 ### Step 5 — after v1: replace the tools that cannot be redistributed
 

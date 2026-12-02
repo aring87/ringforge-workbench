@@ -149,5 +149,61 @@ class TheSpecWindowResults(unittest.TestCase):
                 self.assertTrue(box.get("1.0", "end").strip())
 
 
+class ThePagesScrollInsteadOfSqueezing(unittest.TestCase):
+    """Two windows that cut their content off at their minimum size (1 Dec).
+
+    The Static window (1240x940) gave Console and Results 117 px, which hid
+    every Results tile's value and the VirusTotal panel. The launcher
+    (1180x820) gave its saved-cases table 1 px. Both pages scroll now
+    (`components.ScrollPage`), and keep a floor.
+    """
+
+    def _at_minimum(self, win) -> None:
+        win.state("normal")
+        width, height = win.minsize()
+        win.geometry(f"{width}x{height}+0+0")
+        for _ in range(6):
+            win.update()
+
+    def test_the_static_windows_results_show_their_values(self) -> None:
+        try:
+            from gui.main_app import App
+            app = App()
+        except tk.TclError as error:  # no display to draw on
+            self.skipTest(f"Tk is not available: {error}")
+        self.addCleanup(app.destroy)
+        app.score_var.set("1")
+        app.verdict_var.set("No Indicators Found")
+        app.confidence_var.set("Moderate confidence")
+        self._at_minimum(app)
+
+        for name in ("score_tile", "verdict_tile", "confidence_tile"):
+            tile = getattr(app, name)
+            with self.subTest(tile=name):
+                self.assertGreaterEqual(tile.winfo_height(), tile.winfo_reqheight())
+        self.assertTrue(app.page.overflows())
+        self.assertTrue(app.page.vbar.winfo_ismapped())
+
+    def test_the_launchers_table_is_there(self) -> None:
+        from unittest import mock
+
+        import gui.startup_app as S
+
+        cases = Path(tempfile.mkdtemp(prefix="ringforge-launcher-layout-"))
+        self.addCleanup(shutil.rmtree, cases, True)
+        try:
+            with mock.patch.object(S.StartupApp, "_show_splash", lambda self: None):
+                app = S.StartupApp()
+        except tk.TclError as error:  # no display to draw on
+            self.skipTest(f"Tk is not available: {error}")
+        self.addCleanup(app.destroy)
+        app.case_root_var.set(str(cases))
+        app._show_launcher()
+        self._at_minimum(app)
+
+        self.assertGreaterEqual(app.launcher_frame.test_tree.winfo_height(), 200)
+        self.assertTrue(app.launcher_page.overflows())
+
+
 if __name__ == "__main__":
     unittest.main()

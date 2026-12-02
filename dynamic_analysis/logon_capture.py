@@ -606,10 +606,23 @@ def arm(
     The gate is closed *after* the task is registered and only if it
     registered. The other order can leave a machine that neither captures nor
     logs anybody in, which on a VM with no console access is a reinstall.
+
+    **Nothing is registered for a script that is not there** (decided 1 Dec).
+    The default is `scripts/logon_capture.py` beside this package, which only
+    a source checkout has -- the guest's clone does, and neither the wheel nor
+    the exe ships `scripts/`. Registered anyway, the task would fail at every
+    boot, and with `gate_logon` the gate would close behind it.
+    `scripts/logon_capture.py` passes its own path, so it never relies on this.
     """
+    script = (Path(script_path) if script_path
+              else Path(__file__).resolve().parent.parent / "scripts" / "logon_capture.py")
+    if not script.is_file():
+        return {"ok": False, "returncode": None, "stdout": "",
+                "stderr": f"the capture script is not there, so nothing was registered: {script}",
+                "command": "", "shim": "", "task_name": TASK_NAME, "gate": {}}
     capture_argv = build_capture_argv(
         python_exe or sys.executable,
-        script_path or Path(__file__).resolve().parent.parent / "scripts" / "logon_capture.py",
+        script,
         out_dir,
         procmon_path,
         window_seconds,

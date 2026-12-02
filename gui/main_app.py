@@ -9,7 +9,7 @@ from typing import Optional, Tuple
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 from gui import theme as T
-from gui.components import HeaderBar
+from gui.components import HeaderBar, ScrollPage
 from gui.extension_window import ExtensionAnalysisWindow
 from gui.controllers import StaticAnalysisController, ResultController, PathActionsController
 from gui.api_window import APIAnalysisWindow
@@ -207,10 +207,16 @@ class App(tk.Tk):
     def _build_ui(self):
         outer = {"padx": T.SPACE_XL, "pady": T.SPACE_SM}
 
-        self._build_top_banner(outer)
-        build_header(self, self, outer)
+        # The page scrolls when the window is too short for it, rather than
+        # squeezing Console and Results to a sliver (`ScrollPage`).
+        self.page = ScrollPage(self, bg=T.BG)
+        self.page.pack(fill="both", expand=True)
+        page = self.page.inner
 
-        workspace = build_workspace(self, outer)
+        self._build_top_banner(outer, page)
+        build_header(self, page, outer)
+
+        workspace = build_workspace(page, outer)
         build_top_row(self, workspace)
         build_middle_row(self, workspace)
         build_bottom_actions(self, workspace)
@@ -218,11 +224,11 @@ class App(tk.Tk):
         self._sync_adv_state()
         self._update_effective_label()
 
-    def _build_top_banner(self, outer):
+    def _build_top_banner(self, outer, parent=None):
         logo_path = asset("anvil.png")
 
         header = HeaderBar(
-            self,
+            parent if parent is not None else self,
             "RingForge",
             subtitle="Static Analysis",
             description=(

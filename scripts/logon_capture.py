@@ -211,7 +211,9 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(manifest, indent=2))
         return 0 if manifest["completed"] else 1
 
-    result = arm(args.out, args.procmon, args.window, config, gate_logon=args.gate_logon)
+    # Its own path, so the task runs this file wherever the checkout is.
+    result = arm(args.out, args.procmon, args.window, config, gate_logon=args.gate_logon,
+                 script_path=Path(__file__).resolve())
     print(f"{TASK_NAME}: {'armed' if result['ok'] else 'NOT armed'}")
     print(f"  runs: {result['command']}")
     if not result["ok"]:

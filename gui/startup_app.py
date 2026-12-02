@@ -13,6 +13,7 @@ from ringforge.resources import app_root, asset
 from gui.api_window import APIAnalysisWindow
 from gui.dynamic_window import DynamicAnalysisWindow
 from gui.spec_window import SpecAnalysisWindow
+from gui.components import ScrollPage
 from gui.launcher import LauncherWindow
 from gui.splash import SplashScreen
 from gui.styles import apply_app_theme
@@ -45,6 +46,7 @@ class StartupApp(tk.Tk):
         self.spec_window = None
         self.api_window = None
         self.launcher_frame = None
+        self.launcher_page = None
         self.extension_window = None
         self.unified_report_window = None
         self.splash_window = None
@@ -88,8 +90,14 @@ class StartupApp(tk.Tk):
 
             if self.launcher_frame is not None and self.launcher_frame.winfo_exists():
                 self.launcher_frame.destroy()
+            if self.launcher_page is not None and self.launcher_page.winfo_exists():
+                self.launcher_page.destroy()
 
-            self.launcher_frame = LauncherWindow(self, app=self)
+            # A page that scrolls when the window is shorter than the launcher:
+            # at the minimum size its saved-cases table was 1 px high.
+            self.launcher_page = ScrollPage(self, bg=T.BG)
+            self.launcher_page.pack(fill="both", expand=True)
+            self.launcher_frame = LauncherWindow(self.launcher_page.inner, app=self)
             self.launcher_frame.pack(fill="both", expand=True)
 
             self.update_idletasks()
@@ -108,27 +116,26 @@ class StartupApp(tk.Tk):
         except Exception as e:
             messagebox.showerror("RingForge", f"Could not launch Static Analysis:\n{e}")
 
-    def open_dynamic_analysis(self):
-        ctx = None
+    def _selected_case(self):
+        """The launcher's selected case, or None."""
         if self.launcher_frame is not None and self.launcher_frame.winfo_exists():
             try:
-                ctx = self.launcher_frame.get_selected_saved_test_context()
+                return self.launcher_frame.get_selected_saved_test_context()
             except Exception:
-                ctx = None
+                return None
+        return None
+
+    def open_dynamic_analysis(self):
+        ctx = self._selected_case()
 
         if ctx:
-            sample_path = (ctx.get("sample_path") or "").strip()
-            test_name = (ctx.get("test_name") or "").strip()
+            # All three together, each one even when empty. Setting only the
+            # non-empty ones left a previous case's sample beside this case's
+            # folder whenever this one's sample is not on this machine.
             case_dir = ctx.get("case_dir")
-
-            if sample_path:
-                self.sample_var.set(sample_path)
-
-            if test_name:
-                self.case_var.set(test_name)
-
-            if case_dir:
-                self.case_dir_detected = Path(case_dir)
+            self.sample_var.set((ctx.get("sample_path") or "").strip())
+            self.case_var.set((ctx.get("test_name") or "").strip())
+            self.case_dir_detected = Path(case_dir) if case_dir else None
 
         if self.dynamic_window is not None and self.dynamic_window.winfo_exists():
             self.dynamic_window.lift()
@@ -178,13 +185,21 @@ class StartupApp(tk.Tk):
         )
 
     def open_unified_report(self):
+        ctx = self._selected_case()
         if self.unified_report_window is not None and self.unified_report_window.winfo_exists():
             self.unified_report_window.lift()
             self.unified_report_window.focus_force()
-            return
+        else:
+            self.unified_report_window = UnifiedReportWindow(self)
+            self.unified_report_window.protocol(
+                "WM_DELETE_WINDOW",
+                lambda win=self.unified_report_window: (win.destroy(), setattr(self, "unified_report_window", None)),
+            )
 
-        self.unified_report_window = UnifiedReportWindow(self)
-        self.unified_report_window.protocol(
-            "WM_DELETE_WINDOW",
-            lambda win=self.unified_report_window: (win.destroy(), setattr(self, "unified_report_window", None)),
-        )
+        # The selected case, scanned: the window combines and saves it, so the
+        # case's row reads its verdict once the launcher is refreshed.
+        if ctx and ctx.get("case_dir"):
+            self.unified_report_window.case_path_var.set(str(ctx["case_dir"]))
+            self.unified_report_window._scan_case_dir()
+            if self.launcher_frame is not None and self.launcher_frame.winfo_exists():
+                self.launcher_frame.refresh_saved_tests()

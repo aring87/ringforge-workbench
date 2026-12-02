@@ -10,6 +10,7 @@ that carry most of the visual weight are drawn on a ``Canvas``:
     HeaderBar      branded page header with logo, title, subtitle and actions
     SectionTitle   eyebrow + heading + hairline rule
     EmptyState     centred placeholder for empty tables and panes
+    ScrollPage     a window's page: fills the window, scrolls when it is too short
 
 Everything here is presentation only -- no analysis logic lives in this module.
 """
@@ -1214,6 +1215,64 @@ class EmptyState(tk.Frame):
                 inner, text=detail, bg=bg, fg=T.TEXT_MUTED, font=T.f_small(),
                 justify="center",
             ).pack(pady=(T.SPACE_XS, 0))
+
+
+class ScrollPage(tk.Frame):
+    """A window's whole page: it fills the window, and scrolls when the window is too short.
+
+    **Grid squeezed whatever had weight to nothing instead.** At its minimum
+    size (1240x940) the Static window gave Console and Results 117 px, which
+    hid every Results tile's value and the VirusTotal panel; the launcher at
+    its minimum (1180x820) gave its saved-cases table 1 px (1 Dec). Every row
+    keeps at least its natural height now: when the window cannot hold the
+    page, the page scrolls.
+
+    Put content in `self.inner`. Wheel events scroll the page only when it
+    overflows, and never when they land in a widget that scrolls itself.
+    """
+
+    #: Widgets with their own wheel scrolling, which the page leaves alone.
+    SELF_SCROLLING = {"Text", "Treeview", "Listbox"}
+
+    def __init__(self, parent: tk.Misc, *, bg: str = T.BG, **kwargs):
+        super().__init__(parent, bg=bg, bd=0, highlightthickness=0, **kwargs)
+        self.rowconfigure(0, weight=1)
+        self.columnconfigure(0, weight=1)
+        self.canvas = tk.Canvas(self, bg=bg, bd=0, highlightthickness=0)
+        self.canvas.grid(row=0, column=0, sticky="nsew")
+        self.vbar = ttk.Scrollbar(self, orient="vertical", command=self.canvas.yview)
+        self.canvas.configure(yscrollcommand=self.vbar.set)
+        self.inner = tk.Frame(self.canvas, bg=bg, bd=0, highlightthickness=0)
+        self._item = self.canvas.create_window(0, 0, window=self.inner, anchor="nw")
+        self.canvas.bind("<Configure>", self.fit, add="+")
+        self.inner.bind("<Configure>", self.fit, add="+")
+        self.winfo_toplevel().bind("<MouseWheel>", self._wheel, add="+")
+        self.after_idle(self.fit)
+
+    def overflows(self) -> bool:
+        return self.inner.winfo_reqheight() > self.canvas.winfo_height() > 1
+
+    def fit(self, _event=None) -> None:
+        """The page as wide as the window, and as tall as the larger of the two."""
+        width = self.canvas.winfo_width()
+        height = max(self.canvas.winfo_height(), self.inner.winfo_reqheight())
+        self.canvas.itemconfigure(self._item, width=width, height=height)
+        self.canvas.configure(scrollregion=(0, 0, width, height))
+        if self.overflows():
+            self.vbar.grid(row=0, column=1, sticky="ns")
+        else:
+            self.vbar.grid_remove()
+            self.canvas.yview_moveto(0)
+
+    def _wheel(self, event) -> None:
+        if not self.overflows():
+            return
+        try:
+            if event.widget.winfo_class() in self.SELF_SCROLLING:
+                return
+        except (AttributeError, tk.TclError):
+            return
+        self.canvas.yview_scroll(int(-event.delta / 120) or (-1 if event.delta > 0 else 1), "units")
 
 
 def divider(parent: tk.Misc, *, vertical: bool = False, color: str = T.BORDER) -> tk.Frame:

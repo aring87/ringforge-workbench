@@ -76,7 +76,10 @@ def build_workspace(parent, outer):
     workspace.columnconfigure(0, weight=1, uniform="col")
     workspace.columnconfigure(1, weight=1, uniform="col")
 
-    # Top row keeps its natural height; the middle row absorbs slack.
+    # Top row keeps its natural height; the middle row absorbs slack. When the
+    # window is shorter than the page, the page scrolls (`ScrollPage`) rather
+    # than squeeze this row: at the minimum size it got 117 px, which hid every
+    # Results tile's value and the VirusTotal panel (1 Dec).
     workspace.rowconfigure(0, weight=0)
     workspace.rowconfigure(1, weight=1)
     workspace.rowconfigure(2, weight=0)

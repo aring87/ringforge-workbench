@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 import tkinter as tk
 from pathlib import Path
 from tkinter import ttk
@@ -8,6 +7,7 @@ from tkinter import ttk
 from gui import theme as T
 from gui.components import Badge, Card, EmptyState, HeaderBar, RoundedButton, SectionTitle
 from ringforge.resources import asset
+from verdict.saved_cases import modules_text, saved_cases, when_text
 
 #: The six analysis workflows, in launch order.
 #: (attribute on app, title, glyph, category accent, description)
@@ -56,14 +56,18 @@ MODULES = [
     ),
 ]
 
-#: Column layout for the saved-tests table.
+#: The saved-cases table. The tree column (`#0`) is the case folder's name, and
+#: under it each module's record. **"Score" was the retired additive number**
+#: for static, a run's context score for dynamic, and `combined_score.json`
+#: for the case; the column is the verdict now -- the case's saved one on its
+#: row, each module's own on the rows under it.
+CASE_COLUMN = ("Case", 240)
 TEST_COLUMNS = [
-    ("test_name", "Case", 200, "w"),
-    ("analysis_type", "Module", 110, "center"),
-    ("score", "Score", 90, "center"),
-    ("status", "Status", 120, "center"),
-    ("completed_at", "Completed", 190, "w"),
-    ("sample_path", "Sample", 460, "w"),
+    ("verdict", "Verdict", 170, "w"),
+    ("modules", "Modules", 180, "w"),
+    ("status", "Status", 200, "w"),
+    ("when", "Last run", 130, "w"),
+    ("subject", "Subject", 360, "w"),
 ]
 
 
@@ -80,6 +84,8 @@ class LauncherWindow(ttk.Frame):
         self.test_tree = None
         self.empty_state = None
         self.count_badge = None
+        # Row id -> (case, the module record on that row or None for the case's own).
+        self.row_cases = {}
         self._build()
 
     # -- layout -----------------------------------------------------------
@@ -91,7 +97,9 @@ class LauncherWindow(ttk.Frame):
             self,
             "Analysis Modules",
             eyebrow="Workflows",
-            subtitle="Pick a module to open it. Select a saved case below first to carry its context across.",
+            # Only Dynamic Analysis read the selection; the line promised all six.
+            subtitle=("Pick a module to open it. Select a saved case below first to open "
+                      "Dynamic Analysis or the Unified Report on it."),
             parent_bg=T.BG,
         ).grid(row=1, column=0, columnspan=3, sticky="ew", pady=(T.SPACE_XL, T.SPACE_MD))
 
@@ -245,7 +253,7 @@ class LauncherWindow(ttk.Frame):
         head.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, T.SPACE_MD))
 
         tk.Label(
-            head, text="Saved Tests and Scores", bg=T.SURFACE, fg=T.TEXT,
+            head, text="Saved Cases", bg=T.SURFACE, fg=T.TEXT,
             font=T.f_subheading(),
         ).pack(side="left")
 
@@ -262,16 +270,18 @@ class LauncherWindow(ttk.Frame):
         self.test_tree = ttk.Treeview(
             table_wrap,
             columns=[c[0] for c in TEST_COLUMNS],
-            show="headings",
+            show="tree headings",
             height=9,
             style="Card.Treeview",
             selectmode="browse",
         )
 
+        self.test_tree.heading("#0", text=CASE_COLUMN[0], anchor="w")
+        self.test_tree.column("#0", width=CASE_COLUMN[1], anchor="w", stretch=False)
         for key, heading, width, anchor in TEST_COLUMNS:
             # Heading alignment follows its column so the two never disagree.
             self.test_tree.heading(key, text=heading, anchor=anchor)
-            self.test_tree.column(key, width=width, anchor=anchor, stretch=(key == "sample_path"))
+            self.test_tree.column(key, width=width, anchor=anchor, stretch=(key == "subject"))
 
         self.test_tree.grid(row=0, column=0, sticky="nsew")
 
@@ -288,19 +298,6 @@ class LauncherWindow(ttk.Frame):
         )
 
         self.refresh_saved_tests()
-
-    def _infer_type_from_summary_path(self, summary_path: Path, data: dict | None = None) -> str:
-        name = summary_path.name.lower()
-        if "dynamic" in name:
-            return "dynamic"
-
-        if isinstance(data, dict):
-            if "findings" in data or "procmon_summary" in data or "procmon_enabled" in data:
-                return "dynamic"
-            if "virustotal" in data or "capa" in data or "api_analysis" in data:
-                return "static"
-
-        return "static"
 
     def _get_case_roots(self):
         roots = []
@@ -329,265 +326,14 @@ class LauncherWindow(ttk.Frame):
 
         return unique_roots
 
-    def _build_row_from_summary(self, case_dir: Path, summary_path: Path, data: dict):
-        analysis_type = data.get("analysis_type") or self._infer_type_from_summary_path(summary_path, data)
-
-        sample_obj = data.get("sample", {})
-        findings = data.get("findings", {}) if isinstance(data.get("findings"), dict) else {}
-        counts = findings.get("counts", {}) if isinstance(findings.get("counts"), dict) else {}
-
-        score = (
-            data.get("score")
-            or data.get("combined_score")
-            or data.get("static_score")
-            or data.get("dynamic_score")
-            or "-"
-        )
-
-        if score == "-" and analysis_type == "dynamic":
-            score = counts.get("interesting_events", "-")
-
-        completed_at = (
-            data.get("completed_at")
-            or data.get("ended_at_utc")
-            or data.get("started_at_utc")
-            or ""
-        )
-
-        sample_path = ""
-
-        if isinstance(sample_obj, dict):
-            sample_path = (
-                data.get("sample_path")
-                or sample_obj.get("sample_path")
-                or sample_obj.get("path")
-                or sample_obj.get("target_path")
-                or ""
-            )
-        elif isinstance(sample_obj, str):
-            sample_path = data.get("sample_path") or sample_obj
-        else:
-            sample_path = data.get("sample_path") or ""
-
-        if not sample_path:
-            # fallback: use common executable names found in case folder metadata if available
-            possible = [
-                case_dir / "metadata" / "sample_path.txt",
-                case_dir / "sample_path.txt",
-            ]
-            for p in possible:
-                try:
-                    if p.exists():
-                        sample_path = p.read_text(encoding="utf-8", errors="replace").strip()
-                        if sample_path:
-                            break
-                except Exception:
-                    pass
-
-        status = data.get("status")
-        if not status:
-            if data.get("exit_code") == 0:
-                status = "completed"
-            elif data.get("exit_code") is not None:
-                status = f"exit {data.get('exit_code')}"
-            else:
-                status = "completed"
-
-        return {
-            "test_name": data.get("test_name", case_dir.name),
-            "analysis_type": analysis_type,
-            "score": score,
-            "status": status,
-            "completed_at": completed_at,
-            "sample_path": sample_path,
-            "case_dir": str(case_dir),
-        }
-
-    def _load_saved_tests(self):
-        """
-        Load saved test rows from the RingForge case-home layout without duplicate
-        static/combined rows.
-
-        New layout:
-            cases\\<case>\\metadata\\static_run_summary.json
-            cases\\<case>\\static_analysis\\metadata\\static_run_summary.json
-            cases\\<case>\\dynamic_analysis\\dynamic_runs\\<run>\\metadata\\dynamic_run_summary.json
-            cases\\<case>\\combined_score.json
-
-        Legacy layout is still supported.
-        """
-        results = []
-        seen_rows = set()
-
-        for case_root in self._get_case_roots():
-            if not case_root.exists():
-                continue
-
-            try:
-                case_dirs = sorted(
-                    [p for p in case_root.iterdir() if p.is_dir()],
-                    key=lambda p: p.stat().st_mtime,
-                    reverse=True,
-                )
-            except Exception:
-                continue
-
-            for case_dir in case_dirs:
-                summary_paths = []
-
-                # Static: choose only one static summary per case.
-                static_candidates = [
-                    case_dir / "metadata" / "static_run_summary.json",
-                    case_dir / "static_analysis" / "metadata" / "static_run_summary.json",
-                    case_dir / "reports" / "static_run_summary.json",
-                    case_dir / "static_run_summary.json",
-                ]
-                for p in static_candidates:
-                    if p.exists():
-                        summary_paths.append(p)
-                        break
-
-                # Dynamic: show each dynamic run summary, newest first.
-                dynamic_runs_dir = case_dir / "dynamic_analysis" / "dynamic_runs"
-                dynamic_run_found = False
-                if dynamic_runs_dir.exists():
-                    try:
-                        dynamic_run_summaries = sorted(
-                            dynamic_runs_dir.glob("*/metadata/dynamic_run_summary.json"),
-                            key=lambda p: p.stat().st_mtime,
-                            reverse=True,
-                        )
-                        if dynamic_run_summaries:
-                            summary_paths.extend(dynamic_run_summaries)
-                            dynamic_run_found = True
-                    except Exception:
-                        pass
-
-                # Dynamic compatibility fallback only if no dynamic run summaries exist.
-                if not dynamic_run_found:
-                    dynamic_candidates = [
-                        case_dir / "metadata" / "dynamic_run_summary.json",
-                        case_dir / "dynamic_analysis" / "metadata" / "dynamic_run_summary.json",
-                        case_dir / "dynamic_analysis" / "dynamic_run_summary.json",
-                        case_dir / "reports" / "dynamic_run_summary.json",
-                        case_dir / "dynamic_run_summary.json",
-                        case_dir / "dynamic_findings.json",
-                        case_dir / "reports" / "dynamic_findings.json",
-                    ]
-                    for p in dynamic_candidates:
-                        if p.exists():
-                            summary_paths.append(p)
-                            break
-
-                # Combined: choose only one combined score per case.
-                combined_candidates = [
-                    case_dir / "combined_score.json",
-                    case_dir / "metadata" / "combined_score.json",
-                ]
-                for p in combined_candidates:
-                    if p.exists():
-                        summary_paths.append(p)
-                        break
-
-                # Legacy generic run summary, only if no better summaries were found.
-                if not summary_paths:
-                    for p in [
-                        case_dir / "reports" / "run_summary.json",
-                        case_dir / "run_summary.json",
-                        case_dir / "runlog.json",
-                    ]:
-                        if p.exists():
-                            summary_paths.append(p)
-                            break
-
-                for summary_path in summary_paths:
-                    try:
-                        data = json.loads(summary_path.read_text(encoding="utf-8", errors="replace"))
-                    except Exception:
-                        continue
-
-                    try:
-                        row = self._build_row_from_summary(case_dir, summary_path, data)
-                    except Exception:
-                        continue
-
-                    if summary_path.name.lower() == "combined_score.json":
-                        row["analysis_type"] = "combined"
-                        row["test_name"] = case_dir.name
-                        row["score"] = data.get("total_score", data.get("score", "-"))
-                        row["status"] = "completed"
-                        row["completed_at"] = data.get("completed_at", "")
-                        if not row.get("sample_path"):
-                            row["sample_path"] = self._sample_path_from_case(case_dir) or ""
-
-                    # De-dupe by logical row, not by file path. This prevents the
-                    # case-home copy and module copy from displaying twice.
-                    row_key = (
-                        str(case_dir).lower(),
-                        str(row.get("analysis_type", "")).lower(),
-                        str(row.get("completed_at", "")),
-                        str(row.get("score", "")),
-                    )
-                    if row_key in seen_rows:
-                        continue
-                    seen_rows.add(row_key)
-
-                    results.append(row)
-
-        def sort_key(row):
-            return str(row.get("completed_at") or "")
-
-        results.sort(key=sort_key, reverse=True)
-        return results
-
-    def _sample_path_from_case(self, case_dir: Path) -> str:
-        """
-        Best-effort sample path lookup for combined rows or older summaries.
-        """
-        candidates = [
-            case_dir / "case_metadata.json",
-            case_dir / "metadata" / "static_run_summary.json",
-            case_dir / "static_analysis" / "metadata" / "static_run_summary.json",
-            case_dir / "metadata" / "dynamic_run_summary.json",
-        ]
-
-        dynamic_runs_dir = case_dir / "dynamic_analysis" / "dynamic_runs"
-        if dynamic_runs_dir.exists():
-            try:
-                candidates.extend(
-                    sorted(
-                        dynamic_runs_dir.glob("*/metadata/dynamic_run_summary.json"),
-                        key=lambda p: p.stat().st_mtime,
-                        reverse=True,
-                    )
-                )
-            except Exception:
-                pass
-
-        for p in candidates:
-            try:
-                if not p.exists():
-                    continue
-                data = json.loads(p.read_text(encoding="utf-8", errors="replace"))
-                sample_obj = data.get("sample", {})
-                if isinstance(sample_obj, dict):
-                    value = (
-                        data.get("sample_path")
-                        or sample_obj.get("sample_path")
-                        or sample_obj.get("path")
-                        or sample_obj.get("target_path")
-                        or ""
-                    )
-                else:
-                    value = data.get("sample_path") or sample_obj or ""
-
-                value = str(value).strip()
-                if value:
-                    return value
-            except Exception:
-                pass
-
-        return ""
+    # The rows were assembled here from whichever summary files this window
+    # knew of -- `static_run_summary.json` only for static, never a spec, an
+    # extension or an API test, and `combined_score.json` for the case -- and
+    # each row was named after its file's `test_name`. `verdict.saved_cases`
+    # reads every module from the lists the Unified Report uses, names every
+    # row after its folder, and gives the case's saved verdict.
+    def _load_saved_cases(self):
+        return saved_cases(self._get_case_roots())
 
     def refresh_saved_tests(self):
         if self.test_tree is None:
@@ -595,37 +341,41 @@ class LauncherWindow(ttk.Frame):
 
         for item in self.test_tree.get_children():
             self.test_tree.delete(item)
+        self.row_cases = {}
 
-        rows = self._load_saved_tests()
+        cases = self._load_saved_cases()
 
-        # Zebra striping plus a severity tint for rows that did not complete.
-        # The stripe tags deliberately set background only -- if they also set a
-        # foreground it competes with the "failed" tag and the tint is lost.
+        # Zebra striping on the cases, a quieter tone for the records under
+        # them, and red only for a run whose sample never ran. The stripe tags
+        # set background only -- if they also set a foreground it competes with
+        # the "failed" tag and the tint is lost.
         self.test_tree.tag_configure("even", background=T.SURFACE)
         self.test_tree.tag_configure("odd", background=T.mix(T.SURFACE, T.RAISED, 0.55))
+        self.test_tree.tag_configure("record", foreground=T.TEXT_SECONDARY)
+        self.test_tree.tag_configure("uncombined", foreground=T.TEXT_MUTED)
         self.test_tree.tag_configure("failed", foreground=T.DANGER)
 
-        for index, row in enumerate(rows):
-            tags = ["even" if index % 2 == 0 else "odd"]
-            status = str(row.get("status", "")).strip().lower()
-            if status and status not in ("completed", "done", "ok"):
-                tags.append("failed")
-
-            self.test_tree.insert(
-                "",
-                "end",
-                values=(
-                    row["test_name"],
-                    row["analysis_type"],
-                    row["score"],
-                    row["status"],
-                    row["completed_at"],
-                    row["sample_path"],
-                ),
+        for index, case in enumerate(cases):
+            stripe = "even" if index % 2 == 0 else "odd"
+            tags = [stripe] + ([] if case["verdict_saved"] else ["uncombined"])
+            parent = self.test_tree.insert(
+                "", "end", text=case["name"], open=False,
+                values=(case["verdict"], modules_text(case), case["status"],
+                        when_text(case["when"]), case["subject"]),
                 tags=tuple(tags),
             )
+            self.row_cases[parent] = (case, None)
+            for record in case["records"]:
+                record_tags = [stripe, "record"] + (["failed"] if record["flagged"] else [])
+                child = self.test_tree.insert(
+                    parent, "end", text=record["label"],
+                    values=(record["verdict"] or "-", "", record["status"],
+                            when_text(record["when"]), record["subject"]),
+                    tags=tuple(record_tags),
+                )
+                self.row_cases[child] = (case, record)
 
-        self._update_table_chrome(len(rows))
+        self._update_table_chrome(len(cases))
 
     def _update_table_chrome(self, count: int) -> None:
         """Toggle the empty-state overlay and refresh the case counter."""
@@ -643,59 +393,29 @@ class LauncherWindow(ttk.Frame):
             self.empty_state.lift()
 
     def get_selected_saved_test_context(self):
+        """The selected case: its folder, and its sample where this machine has it.
+
+        The case was looked up by the row's name, which came from a summary
+        file and not the folder: 7 of 842 rows found another case, 6 none, and
+        a miss fell back to reading every case in the root. The row is its
+        case now. The sample is handed over only where this machine can open
+        it -- a guest run records the guest's path.
+        """
         if self.test_tree is None:
             return None
 
         selected = self.test_tree.selection()
-        if not selected:
+        if not selected or selected[0] not in self.row_cases:
             return None
 
-        item_id = selected[0]
-        item = self.test_tree.item(item_id)
-        values = item.get("values", [])
-        if len(values) < 6:
-            return None
-
-        test_name, analysis_type, score, status, completed_at, sample_path = values
-
-        case_dir = None
-
-        for case_root in self._get_case_roots():
-            candidate = case_root / str(test_name)
-            if candidate.exists():
-                case_dir = candidate
-                break
-
-        if case_dir is None:
-            for case_root in self._get_case_roots():
-                if not case_root.exists():
-                    continue
-
-                try:
-                    for candidate in case_root.iterdir():
-                        if not candidate.is_dir():
-                            continue
-
-                        if candidate.name == str(test_name):
-                            case_dir = candidate
-                            break
-
-                        sample_guess = self._sample_path_from_case(candidate)
-                        if sample_guess and sample_guess == str(sample_path).strip():
-                            case_dir = candidate
-                            break
-
-                    if case_dir is not None:
-                        break
-                except Exception:
-                    pass
-
+        case, record = self.row_cases[selected[0]]
+        chosen = record or {}
         return {
-            "test_name": str(test_name),
-            "analysis_type": str(analysis_type),
-            "score": str(score),
-            "status": str(status),
-            "completed_at": str(completed_at),
-            "sample_path": str(sample_path).strip(),
-            "case_dir": case_dir,
+            "test_name": case["name"],
+            "analysis_type": chosen.get("module", "case"),
+            "verdict": chosen.get("verdict") or case["verdict"],
+            "status": chosen.get("status") or case["status"],
+            "completed_at": when_text(chosen.get("when") or case["when"]),
+            "sample_path": case["sample_on_host"],
+            "case_dir": Path(case["case_dir"]),
         }
