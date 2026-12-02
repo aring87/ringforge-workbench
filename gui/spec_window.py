@@ -11,7 +11,7 @@ from datetime import datetime
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 from gui import theme as T
-from gui.components import Card, HeaderBar, RoundedButton, ScrolledText, StatTile, card_title
+from gui.components import Card, HeaderBar, RoundedButton, ScrolledText, ScrollPage, StatTile, card_title
 from gui.styles import apply_window_theme
 from ringforge.resources import app_root, asset
 from typing import Any, Optional
@@ -125,12 +125,21 @@ class SpecAnalysisWindow(tk.Toplevel):
     # -------------------------------------------------------------------------
 
     def _build_ui(self) -> None:
+        # **A page that scrolls rather than squeezing** (2 Dec), as the Static
+        # window and the launcher do. At this window's own minimum size
+        # (1600x900) the findings box got 83 px of the 108 it asks for, and the
+        # CI runner's screen holds the window there.
         self.columnconfigure(0, weight=1)
-        self.rowconfigure(1, weight=1)
+        self.rowconfigure(0, weight=1)
+        self.page = ScrollPage(self, bg=T.BG)
+        self.page.grid(row=0, column=0, sticky="nsew")
+        page = self.page.inner
+        page.columnconfigure(0, weight=1)
+        page.rowconfigure(1, weight=1)
 
-        self._build_top_banner({"padx": 10, "pady": (8, 10)})
+        self._build_top_banner({"padx": 10, "pady": (8, 10)}, page)
 
-        content = ttk.Frame(self, style="App.TFrame")
+        content = ttk.Frame(page, style="App.TFrame")
         content.grid(row=1, column=0, sticky="nsew", padx=10, pady=(0, 10))
         content.columnconfigure(0, weight=1)
         content.rowconfigure(0, weight=0)
@@ -143,12 +152,12 @@ class SpecAnalysisWindow(tk.Toplevel):
         self._build_main_body(content)
         self._build_status_bar(content)
 
-    def _build_top_banner(self, outer: dict[str, Any]) -> None:
+    def _build_top_banner(self, outer: dict[str, Any], parent: tk.Misc | None = None) -> None:
         """Branded page header, shared with every other workbench window."""
         logo_path = asset("anvil.png")
 
         header = HeaderBar(
-            self,
+            parent if parent is not None else self,
             "RingForge",
             subtitle="Spec Analysis",
             description=(

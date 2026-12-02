@@ -1229,6 +1229,15 @@ class ScrollPage(tk.Frame):
 
     Put content in `self.inner`. Wheel events scroll the page only when it
     overflows, and never when they land in a widget that scrolls itself.
+
+    **The page follows what its content asks for, not only the window's
+    size** (2 Dec). It set its height when the window resized, so content
+    built into a window already at its size -- a screen too small for the
+    window, as on the CI runner -- kept the height the page had before the
+    content existed, and the launcher's table got 1 px again. The canvas now
+    holds `_holder` at its natural height, which tracks `inner`'s request as
+    it changes; the holder's one row is at least the window's height, so a
+    short page still fills the window.
     """
 
     #: Widgets with their own wheel scrolling, which the page leaves alone.
@@ -1242,10 +1251,14 @@ class ScrollPage(tk.Frame):
         self.canvas.grid(row=0, column=0, sticky="nsew")
         self.vbar = ttk.Scrollbar(self, orient="vertical", command=self.canvas.yview)
         self.canvas.configure(yscrollcommand=self.vbar.set)
-        self.inner = tk.Frame(self.canvas, bg=bg, bd=0, highlightthickness=0)
-        self._item = self.canvas.create_window(0, 0, window=self.inner, anchor="nw")
+        self._holder = tk.Frame(self.canvas, bg=bg, bd=0, highlightthickness=0)
+        self._holder.rowconfigure(0, weight=1)
+        self._holder.columnconfigure(0, weight=1)
+        self.inner = tk.Frame(self._holder, bg=bg, bd=0, highlightthickness=0)
+        self.inner.grid(row=0, column=0, sticky="nsew")
+        self._item = self.canvas.create_window(0, 0, window=self._holder, anchor="nw")
         self.canvas.bind("<Configure>", self.fit, add="+")
-        self.inner.bind("<Configure>", self.fit, add="+")
+        self._holder.bind("<Configure>", self.fit, add="+")
         self.winfo_toplevel().bind("<MouseWheel>", self._wheel, add="+")
         self.after_idle(self.fit)
 
@@ -1255,8 +1268,12 @@ class ScrollPage(tk.Frame):
     def fit(self, _event=None) -> None:
         """The page as wide as the window, and as tall as the larger of the two."""
         width = self.canvas.winfo_width()
-        height = max(self.canvas.winfo_height(), self.inner.winfo_reqheight())
-        self.canvas.itemconfigure(self._item, width=width, height=height)
+        canvas_height = self.canvas.winfo_height()
+        # The height is left to the holder's own request: the window's height
+        # as a floor, the content's when that is taller.
+        self._holder.rowconfigure(0, minsize=canvas_height)
+        self.canvas.itemconfigure(self._item, width=width)
+        height = max(canvas_height, self.inner.winfo_reqheight())
         self.canvas.configure(scrollregion=(0, 0, width, height))
         if self.overflows():
             self.vbar.grid(row=0, column=1, sticky="ns")

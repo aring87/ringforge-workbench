@@ -148,6 +148,19 @@ class TheSpecWindowResults(unittest.TestCase):
                 self.assertGreaterEqual(box.winfo_height() // linespace, SpecAnalysisWindow.FINDINGS_LINES)
                 self.assertTrue(box.get("1.0", "end").strip())
 
+        # At the window's own minimum size, which the CI runner's screen holds
+        # it to: the box got 83 px of 108 there before the page scrolled (2 Dec).
+        width, height = win.minsize()
+        win.geometry(f"{width}x{height}+0+0")
+        for _ in range(4):
+            win.update()
+        for index, name in enumerate(("notes_text", "top_risky_text", "recommended_tests_text")):
+            win.findings_notebook.select(index)
+            win.update()
+            box = getattr(win, name)
+            with self.subTest(box=name, size="minimum"):
+                self.assertGreaterEqual(box.winfo_height(), box.winfo_reqheight())
+
 
 class ThePagesScrollInsteadOfSqueezing(unittest.TestCase):
     """Two windows that cut their content off at their minimum size (1 Dec).
@@ -203,6 +216,51 @@ class ThePagesScrollInsteadOfSqueezing(unittest.TestCase):
 
         self.assertGreaterEqual(app.launcher_frame.test_tree.winfo_height(), 200)
         self.assertTrue(app.launcher_page.overflows())
+
+    def test_content_built_into_a_window_already_at_its_size(self) -> None:
+        # The CI runner's case (2 Dec): its screen holds the window at one
+        # size, so no resize follows the content, and the page kept the height
+        # it had before the launcher was built -- the table got 1 px.
+        from unittest import mock
+
+        import gui.startup_app as S
+
+        cases = Path(tempfile.mkdtemp(prefix="ringforge-launcher-layout-"))
+        self.addCleanup(shutil.rmtree, cases, True)
+        try:
+            with mock.patch.object(S.StartupApp, "_show_splash", lambda self: None):
+                app = S.StartupApp()
+        except tk.TclError as error:  # no display to draw on
+            self.skipTest(f"Tk is not available: {error}")
+        self.addCleanup(app.destroy)
+        app.case_root_var.set(str(cases))
+        self._at_minimum(app)
+        app._show_launcher()
+        for _ in range(6):
+            app.update()
+
+        self.assertGreaterEqual(app.launcher_frame.test_tree.winfo_height(), 200)
+        self.assertTrue(app.launcher_page.overflows())
+
+    def test_a_short_page_still_fills_the_window(self) -> None:
+        from gui.components import ScrollPage
+
+        root = _root_or_skip(self)
+        root.deiconify()
+        root.geometry("600x900+0+0")
+        page = ScrollPage(root)
+        page.pack(fill="both", expand=True)
+        page.inner.rowconfigure(0, weight=1)
+        page.inner.columnconfigure(0, weight=1)
+        body = tk.Frame(page.inner, height=100)
+        body.grid(row=0, column=0, sticky="nsew")
+        for _ in range(6):
+            root.update()
+
+        self.assertFalse(page.overflows())
+        self.assertFalse(page.vbar.winfo_ismapped())
+        self.assertEqual(page.inner.winfo_height(), page.canvas.winfo_height())
+        self.assertGreater(body.winfo_height(), 100)
 
 
 class TheLaunchersVerdictColumn(unittest.TestCase):

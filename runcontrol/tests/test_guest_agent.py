@@ -132,23 +132,40 @@ $code = Invoke-Watched -FilePath powershell.exe `
 
         The parent here exits at once and leaves a child that lives ~15s.
         The control proves the child really outlives it, so a pass cannot
-        come from a child that happened to die early."""
+        come from a child that happened to die early.
+
+        **The control can lose a race on a fast machine** (CI, 1-2 Dec): 5.1's
+        `Start-Process -Wait` throws "Cannot process request because the
+        process has exited" when the parent is gone before it opens it. That
+        is the control failing to measure, not the agent failing, so it is
+        tried five times and reported as a skip if every try loses."""
         out = self.ps(r"""
 $childArgs = @('/c', 'start', '""', '/b', 'ping', '-n', '16', '127.0.0.1', '>nul')
 $t = [Diagnostics.Stopwatch]::StartNew()
 $code = Invoke-Watched -FilePath cmd.exe -ArgumentList $childArgs `
   -StdOut "$T\o.txt" -StdErr "$T\e.txt" -HeartbeatSeconds 1
 "watched=$([int]$t.Elapsed.TotalSeconds) code=[$code]"
-$t = [Diagnostics.Stopwatch]::StartNew()
-$null = Start-Process -FilePath cmd.exe -ArgumentList $childArgs -NoNewWindow -Wait `
-  -RedirectStandardOutput "$T\o2.txt" -RedirectStandardError "$T\e2.txt"
-"control=$([int]$t.Elapsed.TotalSeconds)"
-""", timeout=120)
+$control = 'raced'
+for ($i = 0; $i -lt 5 -and $control -eq 'raced'; $i++) {
+  $t = [Diagnostics.Stopwatch]::StartNew()
+  try {
+    $null = Start-Process -FilePath cmd.exe -ArgumentList $childArgs -NoNewWindow -Wait `
+      -RedirectStandardOutput "$T\o2.txt" -RedirectStandardError "$T\e2.txt" -ErrorAction Stop
+    $control = [int]$t.Elapsed.TotalSeconds
+  } catch {
+    if ($_.Exception.Message -notlike '*has exited*') { throw }
+  }
+}
+"control=$control"
+""", timeout=180)
         watched = int(out.split("watched=")[1].split()[0])
-        control = int(out.split("control=")[1].split()[0])
         self.assertIn("code=[0]", out)
         self.assertLessEqual(watched, 3, out)
-        self.assertGreaterEqual(control, 12, out)
+        control = out.split("control=")[1].split()[0]
+        if control == "raced":
+            self.skipTest("Start-Process -Wait lost the race to a parent that exits at "
+                          "once, five times; the control could not be measured")
+        self.assertGreaterEqual(int(control), 12, out)
 
     def test_ontick_sees_the_callers_variables(self) -> None:
         """The agent's tick reads `$work`, `$localRoot` and friends from the
