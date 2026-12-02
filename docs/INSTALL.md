@@ -292,7 +292,10 @@ Everything else may not be redistributed at all: Procmon, Autorunsc, Sysmon and
 ProcDump are under the Sysinternals EULA, which prohibits it, and Npcap is
 proprietary.
 
-In the guest, **elevated**:
+In the guest, **elevated**. From the zip, first copy `bootstrap_tools.ps1` and
+`bootstrap_yara_rules.ps1` from the repository's `scripts\` into
+`C:\RingForge\scripts\`: the zip has no `scripts\`, and each installs into the
+`tools\` beside its own parent folder.
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\scripts\bootstrap_tools.ps1 -AddExclusions

@@ -3,11 +3,12 @@
 How to take the RingForge zip from "static triage works" to "a full detonation
 works", and how to check each step rather than hoping.
 
-**Do this inside your analysis VM, not on your workstation.** Four of these
-install kernel-level drivers and one installs a system-wide traffic diverter.
-`bootstrap_tools.ps1` will tell you the machine looks like physical hardware if
-you run it on a host, and the Dynamic Analysis window says the same thing in
-red. Believe it.
+**Do this inside your analysis VM, not on your workstation.** Three of these
+install kernel-level drivers (Sysmon, Npcap and FakeNet-NG's), and FakeNet-NG
+also diverts all of the machine's traffic. `bootstrap_tools.ps1` refuses to run
+on what looks like physical hardware unless given `-Force`, and the Dynamic
+Analysis window says **PHYSICAL HARDWARE - WILL NOT DETONATE** in red. Believe
+them.
 
 ---
 
@@ -65,18 +66,25 @@ powershell -ExecutionPolicy Bypass -File .\scripts\bootstrap_tools.ps1 -AddExclu
 powershell -ExecutionPolicy Bypass -File .\scripts\bootstrap_yara_rules.ps1
 ```
 
-The scripts live in the source repository, not the zip — clone or download the
-repo alongside it, or copy the two `.ps1` files across.
+The scripts live in the source repository, not the zip. **Copy the two `.ps1`
+files into `C:\RingForge\scripts\`**: each installs into the `tools\` beside
+its own parent folder, so run from a separate checkout they would fill that
+checkout's `tools\` instead of the one beside `ringforge.exe`.
 
 `bootstrap_tools.ps1` installs **Sysmon**, **Wireshark/Npcap**, **FakeNet-NG**,
-**ProcDump**, **UPX** and **capa**. Useful switches:
+**ProcDump**, **UPX** and **capa**, and turns on crash dumps and PowerShell
+ScriptBlock logging. Then it runs the workbench's preflight checks, which need
+Python on `PATH`; from the zip it says it is skipping them, and the Dynamic
+Analysis window's Telemetry line is the same check. Useful switches:
 
 - `-AddExclusions` — Defender exclusions for `tools\` and the download
   directory. FakeNet-NG is reliably flagged as a HackTool and will otherwise be
   quarantined mid-install.
-- `-SkipSysmon`, `-SkipWireshark`, `-SkipFakeNet`, `-SkipProcDump` — each
-  capability degrades to a reported gap rather than an error.
+- `-SkipSysmon`, `-SkipWireshark`, `-SkipFakeNet`, `-SkipProcDump`, `-SkipUpx`,
+  `-SkipCapa` — each capability degrades to a reported gap rather than an error.
 - `-DisableRealtimeProtection` — when exclusions are not enough.
+- `-Force` — run on what looks like physical hardware. Only if you are sure it
+  is not.
 
 > **That switch is for the guest, and your host has its own antivirus.**
 > `-AddExclusions` adds *Windows Defender* exclusions inside the VM. If the
@@ -123,10 +131,10 @@ The filenames matter. These are what the code actually looks for:
 
 | Tool | Expected path under `tools\` | Also accepted |
 |---|---|---|
-| Procmon | `Procmon64.exe` | `procmon64.exe`, `procmon.exe` |
-| Autorunsc | `autorunsc64.exe` | `Autorunsc64.exe` |
+| Procmon | `Procmon64.exe` | any path set in Dynamic Analysis, **Procmon path** |
+| Autorunsc | `autorunsc64.exe` | `autorunsc.exe` |
 | Sysmon | `sysmon64.exe` | `sysmon.exe` |
-| ProcDump | `procdump64.exe` | `procdump.exe` |
+| ProcDump | `procdump64.exe` | `procdump.exe`, which cannot dump a 64-bit process |
 | FLOSS | `floss\floss.exe` | `floss.exe` |
 | FakeNet-NG | `fakenet\fakenet.exe` | `fakenet.exe`, `fakenet-ng\fakenet.exe` |
 | dumpcap | `dumpcap.exe` | a normal Wireshark install, or `PATH` |
@@ -159,7 +167,9 @@ It defaults to `Neo23x0/signature-base` and `elastic/protections-artifacts`.
 > it in a commercial product. Choose different repos with `-Repos`.
 
 The workbench's own rules ship inside the package and are copied into the
-downloaded set as its last step, so they survive a rule-set update.
+downloaded set as its last step, so they survive a rule-set update. The script
+finds them in a checkout and in a release's `_internal\`, and warns if it finds
+neither.
 
 ---
 
@@ -169,12 +179,13 @@ downloaded set as its last step, so they survive a rule-set update.
 collector:
 
 ```
-Sysmon: ready | Capture: ready | FakeNet: ready | Memory: ready | Mem YARA: ready
+Sysmon: ready  |  Capture: ready  |  FakeNet: ready  |  Memory: ready  |  Mem YARA: ready
 ```
 
 `not installed` means the file is not where the table above says. The
-containment strip below it re-reads the network every four seconds — if it says
-**NOT CONTAINED**, fix that before detonating anything.
+containment strip below it re-reads the network every four seconds. It must
+read **Contained: no default route**; anything saying **WILL NOT DETONATE**
+means the window will refuse to run a sample until that is fixed.
 
 **On the command line**, against a file you do not mind scanning:
 
@@ -190,10 +201,11 @@ In the second output, check `provenance.collectors.yara`:
   reads as a clean scan.
 - `error` must be `null`.
 
-A band of **Insufficient Coverage** on a real sample usually means a collector
-is missing rather than that the sample is clean. That distinction is the entire
-point of the verdict model — check `modules_absent` and `uncollected_categories`
-before believing a quiet result.
+A verdict of **Insufficient Coverage**, or **No Findings, Coverage Incomplete**,
+on a real sample usually means a collector is missing rather than that the
+sample is clean. That distinction is the entire point of the verdict model —
+check `modules_absent` and `uncollected_categories` before believing a quiet
+result.
 
 ---
 

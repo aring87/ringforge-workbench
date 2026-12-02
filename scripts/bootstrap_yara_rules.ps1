@@ -330,8 +330,16 @@ try {
   # every run -- so anything that must survive has to be sourced from elsewhere.
   # Authored rules ship with the package now; the operator-managed tree
   # under tools\yara holds only what this script downloads.
-  $localSource = Join-Path $repoRoot "ringforge\_data\yara\local"
-  if (Test-Path -LiteralPath $localSource) {
+  #
+  # **A release zip keeps them under _internal\** (2 Dec). Run from a zip --
+  # the script copied to C:\RingForge\scripts\, as TOOL_SETUP.md says -- this
+  # looked only where a checkout keeps them, and skipped the workbench's own
+  # rules with an Info line nobody reads.
+  $localSource = @(
+      (Join-Path $repoRoot "ringforge\_data\yara\local"),
+      (Join-Path $repoRoot "_internal\ringforge\_data\yara\local")
+    ) | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+  if ($localSource) {
     $localFiles = @(Get-ChildItem -Path $localSource -File -Recurse -ErrorAction SilentlyContinue |
                     Where-Object { $_.Extension -in @(".yar", ".yara") })
     if ($localFiles.Count -gt 0) {
@@ -345,7 +353,8 @@ try {
       Write-Ok ("Installed {0} local rule file(s) from {1}" -f $localFiles.Count, $localSource)
     }
   } else {
-    Write-Info "No ringforge\_data\yara\local directory; skipping local rules."
+    Write-Warn ("The workbench's own rules were not found (looked in ringforge\_data\yara\local " +
+                "and _internal\ringforge\_data\yara\local under {0}); skipping them." -f $repoRoot)
   }
 
   # Swap only now, when the staged tree is known to hold rules.

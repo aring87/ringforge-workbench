@@ -129,7 +129,8 @@ Current dynamic capabilities include:
 - Dumps triggered by a descendant appearing and by the root exiting, not only at fixed offsets
 - Reconciliation against Sysmon's process tree, so a descendant too short-lived to dump is still reported
 - YARA over those dumps, flagging rules that match memory but not the file on disk
-- Network containment checking before every run
+- Network containment checking before every run: the window refuses to detonate on a network that is not contained, and on physical hardware
+- DLL samples run under `rundll32`, at their entry export or DllMain only, chosen from the PE header
 - Parsed runtime event review
 - Interesting event filtering
 - Process creation tracking
@@ -172,14 +173,15 @@ Current API testing capabilities include:
 - Redacted report mode for safer sharing
 - Unredacted full-evidence mode with warning confirmation
 - Timestamped default HTML report names
-- Active case display
+- Active case display, named after the API's host unless you type a case name
 - Open Case API Folder button
-- Automatic latest API artifact saving into the active case folder
+- Every completed request recorded into the case, redacted, and the case verdict pooled over all of them: a clean endpoint tested last does not undo a leak found earlier
 
 Manual API Tester case artifacts include:
 
 ```text
-cases/<case_name>/api_analysis/manual_api_latest.html
+cases/<case_name>/api_analysis/requests/<time>_<METHOD>_<path>.json   one per request
+cases/<case_name>/api_analysis/manual_api_latest.html                 Save HTML Report
 cases/<case_name>/api_analysis/manual_api_latest.json
 ```
 
@@ -192,7 +194,7 @@ Supported inputs include:
 - Local `.json`, `.yaml`, and `.yml` OpenAPI/Swagger files
 - Direct OpenAPI/Swagger URLs such as `https://petstore3.swagger.io/api/v3/openapi.json`
 
-When a URL is provided, RingForge downloads the specification into the active case folder and analyzes the local copy.
+A spec gets a case of its own, named after the spec, unless you type a case name. When a URL is provided, RingForge downloads the specification into that case and analyzes the local copy, and the address is kept with the result.
 
 Spec Analysis can help identify:
 
@@ -246,7 +248,8 @@ Browser extension review includes:
 - File inventory
 - File preview
 - Risk notes
-- Risk scoring
+- Five evidence categories and a verdict on the shared model: broad host access, high-risk permissions, credential surface, dynamic code execution, external control
+- A case named after the extension unless you type one; in a sample's case its verdict sits beside the sample's rather than in it
 - HTML and JSON export
 
 ### Unified Report
@@ -263,6 +266,12 @@ Supported module summaries include:
 - Case Verdict
 
 The Unified Report leads with the case verdict, the corroboration behind it and the collection coverage, then the per-module summaries. It uses explicit labels such as `Not run` and `INCOMPLETE` when a module produced no artifacts or a collector did not run — a module that was never run and a module that ran and found nothing are different facts and are reported as such.
+
+Scan and Generate Report combine the case as it stands and save its verdict, so the page, the tile and `combined_verdict.json` agree. A spec, API test or extension in a sample's case is shown beside the sample's verdict, banded on its own. "How the sample ran" says how the dynamic run launched it, how the run ended and how long it was watched.
+
+### Launcher
+
+The window RingForge opens into: the six modules, and **Saved Cases**, every case in the case root as one row with its saved verdict. Expand a row for each module's records. Selecting a case before opening Dynamic Analysis or the Unified Report opens that module on it.
 
 ---
 
@@ -1848,6 +1857,22 @@ The latest files stay at the root of `spec_analysis` for quick access and Unifie
 
 ## Validation Summary
 
+`v1.13.0` was validated three ways:
+
+- **The verdict model, on samples no rule was tuned on.** Rules frozen at tag
+  `heldout2-rules-92350f1`, a second held-out corpus scored 88.9% of 108
+  executed malware samples and 24.2% of 99 executed benign ones at
+  Corroborated or stronger. See [What's New in v1.13.0](#whats-new-in-v1130).
+- **Every module, used on real cases before and after its second polish
+  pass.** Each window's own code was driven over real inputs — 1,709 case
+  folders for the launcher, 822 spec, extension and API inputs for the
+  windows that save the case verdict — and the defects that found were fixed.
+- **The documentation, against the build.** INSTALL was followed literally
+  from a fresh clone, the zip it built was used, and every command in the
+  guides was run. The published `v1.13.0` zip was then downloaded and checked
+  the same way: its hash line, its contents, and a first scan that reads what
+  INSTALL says it will.
+
 `v1.9.0` was validated by repeated live detonations in a VirtualBox Windows 11
 analysis VM with all six sources active, under confirmed containment
 (`network_isolation` reporting no default route).
@@ -2036,242 +2061,25 @@ Service/task findings reviewed in installer context
 
 ---
 
-## External Tooling Notice
+## External Tools
 
-> Installing these: **[docs/TOOL_SETUP.md](docs/TOOL_SETUP.md)**. Licence terms and what may be redistributed: **[THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)**.
+> Installing them: **[docs/TOOL_SETUP.md](docs/TOOL_SETUP.md)**, with the exact filenames the engine looks for. Licence terms and what may be redistributed: **[THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)**.
 
-The `v1.9.0` release package does **not** include third-party tools, external binaries, malware-analysis utilities, generated case folders, Procmon captures, or old release folders.
+A release zip carries **capa** and **FLOSS**, both Apache-2.0; `tools\VENDORED.txt` records which upstream release each came from and its SHA256. Static analysis needs nothing else. Everything below is yours to install, because it may not be redistributed or is yours to choose, and each one missing is reported as a coverage gap rather than a clean result:
 
-Users must download and configure external tools themselves.
+| Tool | Gives you | Without it |
+|---|---|---|
+| Procmon | Runtime process, file, registry and network events | No runtime event capture |
+| Autorunsc | Before/after persistence snapshots | Autoruns diffing is skipped and reported |
+| Sysmon | Injection, process tampering, image loads, WMI, DNS, named pipes | That telemetry is reported as not collected |
+| Wireshark (dumpcap, tshark) and Npcap | Packet capture with DNS, TLS SNI and HTTP extraction | Capture falls back to Windows' own `pktmon` |
+| FakeNet-NG | A simulated internet, so a sample proceeds through its real logic | Off by default; contacts go nowhere |
+| ProcDump (64-bit) | Process memory dumps for memory YARA | No memory scan |
+| YARA rule sets | Static and memory YARA | `known_malware_signature` is not checked |
+| A VirusTotal API key | Enrichment, and the dissent floor | Enrichment reports `skipped` |
+| WeasyPrint (`pdf` extra) | PDF reports | Print the HTML report from a browser |
 
-This keeps the release package cleaner and avoids redistributing external software that should be obtained from original vendors or official project sources.
-
-### Not Included in the Release Package
-
-The following are not bundled in the `v1.9.0` release ZIP:
-
-- Sysinternals Procmon
-- Sysinternals Autorunsc
-- Sysinternals ProcDump
-- Process memory dumps (`.dmp`)
-- capa executable
-- capa rules
-- capa signatures
-- FLOSS executable
-- YARA executable
-- YARA rules
-- VirusTotal API key
-- Generated case folders
-- Static analysis outputs
-- Dynamic analysis outputs
-- Manual API Tester outputs
-- API Spec outputs
-- Browser Extension outputs
-- Procmon `.pml` captures
-- Old release folders
-- PyInstaller build folders
-- Python virtual environment
-
-### Recommended Tools to Download Separately
-
-#### Dynamic Analysis Tools
-
-For full dynamic analysis functionality.
-
-> **Quick path:** run `scripts/bootstrap_tools.ps1` inside the analysis VM as
-> Administrator. It downloads and installs Sysmon, Wireshark/Npcap, FakeNet-NG
-> and ProcDump, then verifies each with the same preflight checks the Dynamic
-> Analysis window uses. Follow it with `scripts/bootstrap_yara_rules.ps1` for the
-> rules that memory scanning needs. The manual steps below are the equivalent.
-
-- **Sysmon**
-  - Provides process injection, image load, WMI persistence, DNS query and
-    named pipe telemetry. None of this is visible to Procmon.
-  - Install in the guest with a configuration, for example:
-
-```text
-sysmon64.exe -accepteula -i sysmonconfig.xml
-```
-
-  - Recommended path for the binary:
-
-```text
-tools/sysmon64.exe
-```
-
-- **Wireshark (dumpcap and tshark)**
-  - `dumpcap` records the capture; `tshark` extracts DNS, TLS SNI, HTTP and
-    connections. The Npcap driver bundled with Wireshark is required.
-  - Found automatically in `C:\Program Files\Wireshark`, on `PATH`, or under
-    `tools/`. Without `tshark` the pcap is still saved for manual analysis.
-  - `pktmon` is used as a fallback when Wireshark is absent.
-
-- **FakeNet-NG**
-  - Serves a simulated internet so samples proceed through their real logic,
-    and keeps the detonation from reaching live infrastructure.
-  - Antivirus classifies it as a HackTool and will quarantine it; exclude the
-    tools directory inside the VM.
-  - Recommended path:
-
-```text
-tools/fakenet/fakenet.exe
-```
-
-- **ProcDump**
-  - Writes the process memory images that memory YARA scans. The 64-bit build
-    is required: `procdump.exe` cannot dump a 64-bit process, and a dump of the
-    wrong bitness looks valid while scanning as though the sample did nothing.
-  - Needs Administrator rights, since opening another process for a full dump
-    requires debug privilege.
-  - Recommended path:
-
-```text
-tools/procdump64.exe
-```
-
-- **YARA rules**
-  - Without rules a dump is just a large file: the run writes it and reports
-    "not scanned". `scripts/bootstrap_yara_rules.ps1` installs a ruleset and
-    quarantines any rule that fails to compile.
-  - Prefer string- and memory-oriented rules. Anything built on the `pe` module
-    cannot match a raw process dump.
-  - Recommended paths:
-
-```text
-tools/yara/rules/                downloaded ruleset, replaced on every bootstrap
-ringforge/_data/yara/local/      hand-maintained rules, shipped with the package
-```
-
-- **Procmon / Procmon64**
-  - Used for runtime process, file, registry, and network event capture.
-  - Recommended path:
-
-```text
-tools/Procmon64.exe
-```
-
-or:
-
-```text
-tools/Procmon.exe
-```
-
-- **Autorunsc / Autorunsc64**
-  - Used for Autoruns before/after persistence snapshots.
-  - Recommended path:
-
-```text
-tools/autorunsc64.exe
-```
-
-or:
-
-```text
-tools/autorunsc.exe
-```
-
-#### Static Analysis Tools
-
-For stronger static analysis:
-
-- **capa**
-  - Used for capability and behavior rule matching.
-  - Recommended path:
-
-```text
-tools/capa/capa.exe
-```
-
-- **capa rules**
-  - Required for capa rule matching.
-  - Recommended path:
-
-```text
-tools/capa/rules/
-```
-
-- **capa signatures**
-  - Used by capa for richer binary analysis.
-  - Recommended path:
-
-```text
-tools/capa/sigs/
-```
-
-- **FLOSS**
-  - Used for decoded-string recovery.
-  - Recommended path:
-
-```text
-tools/floss/floss.exe
-```
-
-- **YARA**
-  - Used for YARA rule scanning when configured.
-  - Recommended path:
-
-```text
-tools/yara/yara64.exe
-```
-
-or:
-
-```text
-tools/yara/yara.exe
-```
-
-- **YARA rules**
-  - User-provided rules for static scanning.
-  - Recommended path:
-
-```text
-tools/yara/rules/
-```
-
-#### Optional Services / Configuration
-
-- **VirusTotal API key**
-  - Required only if VirusTotal enrichment is enabled.
-  - Users must provide their own API key.
-  - Do not commit API keys to Git.
-
-- **WeasyPrint**
-  - Optional Python dependency for direct PDF report generation.
-  - If unavailable, use the HTML report and browser print-to-PDF.
-
-### Expected Local Tool Folder Example
-
-A fully configured local analysis environment may look like:
-
-```text
-tools/
-  Procmon64.exe
-  autorunsc64.exe
-
-  capa/
-    capa.exe
-    rules/
-    sigs/
-
-  floss/
-    floss.exe
-
-  yara/
-    yara64.exe
-    rules/
-
-  procmon-configs/
-    dynamic_default.pmc
-```
-
-RingForge can still run with some tools missing, but functionality will be reduced:
-
-- Without Procmon, dynamic runtime telemetry is not collected.
-- Without Autorunsc, Autoruns persistence diffing is skipped.
-- Without capa, static capability analysis is reduced.
-- Without FLOSS, decoded-string recovery is reduced.
-- Without YARA rules, YARA scanning is skipped or reported as incomplete.
-- Without a VirusTotal API key, VirusTotal enrichment is unavailable.
+Inside the analysis VM, `scripts\bootstrap_tools.ps1` installs Sysmon, Wireshark/Npcap, FakeNet-NG, ProcDump, UPX and capa, and `scripts\bootstrap_yara_rules.ps1` installs the YARA rule sets. Procmon and Autorunsc are copied in by hand. `bootstrap_tools.ps1` refuses what looks like physical hardware, because three of those install kernel drivers.
 
 ---
 
@@ -2286,7 +2094,7 @@ RingForge opens into a launcher that provides access to:
 - Browser Extension Analysis
 - Unified Report
 
-The launcher is designed to keep workflows separated while allowing related analysis modules to contribute to the same case.
+The launcher is designed to keep workflows separated while allowing related analysis modules to contribute to the same case. Below the modules, **Saved Cases** lists every case in the case root with its saved verdict; see [Launcher](#launcher).
 
 ---
 
@@ -2300,13 +2108,15 @@ A typical case may look like:
 cases/
   <case_name>/
     case_metadata.json
-    combined_score.json
+    combined_verdict.json          the case verdict, saved by every module's window,
+                                   `ringforge combine` and the Unified Report
 
     metadata/
       static_run_summary.json
-      combined_score.json
+      combined_verdict.json
 
-    static_analysis/
+    static_analysis/                the Static window's run; `ringforge scan`
+                                    writes these files at the case's top level
       <sample>_static_report.html
       <sample>_static_report.md
       report.html
@@ -2366,6 +2176,8 @@ cases/
             dynamic_findings.json
 
     api_analysis/
+      requests/
+        <time>_<METHOD>_<path>.json   one redacted record per request
       manual_api_latest.html
       manual_api_latest.json
 
@@ -2390,15 +2202,18 @@ cases/
           spec_inventory.json
           original_<spec_name>.<ext>
 
-    extension_analysis/
-      extension_analysis.json
-      reports/
+    browser_extension_analysis/
+      browser_extension_analysis.json
+      browser_extension_report.html
+      metadata/
+      runs/
 
     unified_report/
       unified_report.html
+      unified_report.json
 ```
 
-Note: some compatibility report names are intentionally retained so older GUI buttons and unified report paths continue to work.
+Note: some compatibility report names are intentionally retained so older GUI buttons and unified report paths continue to work. A case folder from before v1.11.0 may still hold a `combined_score.json`; nothing reads it.
 
 ---
 
@@ -2490,58 +2305,46 @@ kernel drivers.
 
 ### Python
 
-Python `3.11` or `3.12` is recommended.
+Python **3.12 or newer**, for running from source. The release zip needs no
+Python at all.
 
 ### Python Packages
 
-Install dependencies from `requirements.txt`.
-
-Common packages include:
-
-- `requests`
-- `pefile`
-- `lief`
-- `pyyaml`
-- `pillow`
-- `psutil`
-- `yara-python`
-- `pyinstaller`
-- `weasyprint` optional for direct PDF generation
+Declared in `pyproject.toml`: `requests`, `pefile`, `pyyaml`, `psutil` and
+`yara-python`, with optional extras — `gui` (Pillow), `pdf` (WeasyPrint),
+`fuzzy`, `progress`, `emulation` and `dev` (pytest). Each extra has a
+fallback when left out; [docs/INSTALL.md](docs/INSTALL.md) has the table.
+`requirements.txt` reproduces the full bench environment, `lief` and the
+packaging toolchain included.
 
 ---
 
 ## Windows Setup
 
-From PowerShell:
+From PowerShell, following [docs/INSTALL.md](docs/INSTALL.md), *From source*:
 
 ```powershell
-cd C:\RingForge_Analyzer\Static-Software-Malware-Analysis
+git clone https://github.com/aring87/ringforge-workbench.git
+cd ringforge-workbench
 
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
-
 python -m pip install --upgrade pip
-pip install -r requirements.txt
+pip install -e ".[gui,dev]"
 ```
 
-Optional PDF support:
-
-```powershell
-pip install weasyprint
-```
-
-If PDF dependencies are unavailable, open the HTML report and use the browser's print-to-PDF option.
+Optional PDF support: `pip install -e ".[pdf]"`. Without it, open the HTML
+report and use the browser's print-to-PDF option.
 
 ---
 
 ## Running the GUI
 
-From the project root:
+From the activated virtual environment:
 
 ```powershell
-cd C:\RingForge_Analyzer\Static-Software-Malware-Analysis
-.\.venv\Scripts\Activate.ps1
-python .\scripts\static_triage_gui.py
+ringforge-gui                 # the workbench window
+ringforge --help              # the command line
 ```
 
 ---
@@ -2592,9 +2395,12 @@ Anything missing is reported as a coverage gap rather than a clean result.
 ### Building it yourself
 
 ```powershell
-pip install -e ".[gui]" pyinstaller
+pip install -e ".[gui]" pyinstaller==6.15.0 lief==1.0.0
 python -m PyInstaller ringforge.spec --noconfirm
 ```
+
+Those are the versions a release is built with; without `lief` every scan's
+LIEF step fails and the verdict reports it as `null`.
 
 The output is `dist\RingForge\`. `ringforge.spec` stamps the version and the
 commit into the build, because a frozen build has neither git history nor
@@ -2671,16 +2477,19 @@ cases/<case_name>/dynamic_analysis/reports/dynamic_report.html
    - Raw
 9. Use **Pretty JSON** if the body is valid JSON and needs formatting.
 10. Choose whether to keep **Redact report** enabled.
-11. Save the HTML report.
+11. Save the HTML report, if you want the full exchange kept.
 
-When saving, RingForge writes:
+Every completed request is already in the case by step 8: a redacted record
+under `requests/`, and the case verdict pooled over every request made to
+that API. Saving writes:
 
 - an analyst-selected export report
-- a latest case copy for Unified Report integration
+- a latest case copy
 
 Expected API artifact locations:
 
 ```text
+cases/<case_name>/api_analysis/requests/<time>_<METHOD>_<path>.json
 cases/<case_name>/api_analysis/manual_api_latest.html
 cases/<case_name>/api_analysis/manual_api_latest.json
 ```
@@ -2702,7 +2511,7 @@ cases/<case_name>/api_analysis/manual_api_latest.json
    - Endpoint inventory
 6. Use **Open Latest Report** to open the latest HTML report.
 7. Use **Open Case Files** to review generated JSON/HTML artifacts.
-8. Open the Unified Report for the same case to confirm Spec Score and API-specific verdict integration.
+8. Open the Unified Report on the spec's case to see the case verdict, which the window has already saved.
 
 Example test URL:
 
@@ -2759,6 +2568,7 @@ The Manual API Tester may produce:
 
 | Artifact | Description |
 |---|---|
+| `requests/<time>_<METHOD>_<path>.json` | One redacted record per completed request, with its categories; the case verdict pools them |
 | `manual_api_latest.html` | Latest case-linked API HTML report |
 | `manual_api_latest.json` | Latest case-linked structured API result |
 | `api_test_report_<timestamp>.html` | User-selected exported API report |
@@ -2833,6 +2643,31 @@ RingForge is a triage and analyst workflow tool. It does not replace a full malw
 ---
 
 ## Version History
+
+The full notes for each release from v1.10.0 on are in the *What's New*
+sections above, and from v1.12.0 in [`docs/releases/`](docs/releases/).
+
+### v1.13.0 — Measured
+
+- The v1 finish line: the verdict model measured with its rules frozen on two
+  held-out corpora, every module used on real cases in a second polish pass,
+  and the documentation checked against the build.
+
+### v1.12.0 — Standalone
+
+- The first release you can unzip and run: an installable package, a command
+  line (`scan`, `combine`, `export`), verdicts that name the build that made
+  them, and OCSF export.
+
+### v1.11.x — One Verdict Model
+
+- The additive scores retired for one corroboration-based model across every
+  module, with *not collected* kept apart from *not found*.
+
+### v1.10.0
+
+- Suspend before dump, attribution by lineage, and a simulated internet that
+  had never been running, found and fixed.
 
 ### v1.9.0 — Tier-2 Process Memory + YARA
 
@@ -2980,7 +2815,8 @@ Key engineering areas represented:
 - API import analysis and scoring
 - JSON artifact generation
 - HTML report generation
-- Scoring and verdict logic
+- A corroboration-based verdict model, measured with its rules frozen on held-out corpora
+- Testing a GUI by driving its own code over real inputs, not only by reading it
 - Analyst workflow design
 - Case-based output organization
 - False-positive reduction and baseline tuning
@@ -2991,21 +2827,16 @@ Key engineering areas represented:
 
 ## Roadmap
 
-Planned future improvements:
+The plan is [`docs/ROADMAP.md`](docs/ROADMAP.md). v1 is done as of v1.13.0:
+every item of its *The end, defined* holds.
 
-- Browser Extension Analysis polish
-- Additional API Spec Analysis depth and rule tuning
-- Cleaner v1.8 case artifact organization
-- Dynamic profile presets
-- More dynamic baseline profiles
-- Additional service and network noise tuning
-- Optional network snapshot support
-- Improved unified report integration with sample-specific report names
-- Additional report templates
-- Expanded API and browser extension analysis depth
-- Improved packaged release workflow
-- Request history and custom API tester presets
-- Enhanced severity scoring across module reports
+**Next, Step 5: replace the tools that cannot be redistributed.** ETW in
+place of Procmon, ASEP enumeration in place of Autorunsc, and `pktmon` in
+place of Npcap, so a detonation needs nothing the user has to fetch
+separately. It ends with a re-run of the held-out corpus, rules still frozen,
+to show whether the new collectors see what the old ones saw.
+
+Only if RingForge goes to other people: code signing for the released binary.
 
 ---
 
