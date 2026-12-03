@@ -3832,6 +3832,36 @@ is Step 5, replacing Procmon, Autorunsc and Npcap, after v1 by the 10 Nov
 decision. The "Seen, not done" list below is still open, except the Dynamic
 window.
 
+**After the release, 3 Dec: TOOL_SETUP and the README checked, the
+screenshots retaken** (`5d5528f` and the commit after it).
+* **TOOL_SETUP:**
+  * three tools install kernel drivers, not four;
+  * Procmon is found only as `tools\Procmon64.exe` or a configured path;
+  * Autorunsc also takes `autorunsc.exe`;
+  * from the zip, the two scripts belong in `C:\RingForge\scripts\`, since
+    each installs into the `tools\` beside its own parent folder;
+  * `-Force` and the refusal on physical hardware are documented.
+* **`bootstrap_yara_rules.ps1` skipped the workbench's own rules when run
+  from a zip.** It looked only where a checkout keeps them. It now also
+  looks in `_internal\`, and warns if neither has them. Tested against a
+  checkout, the published zip and an empty folder.
+* **The README's current-state sections were brought to the build:**
+  capabilities, validation, setup, building, output structure, workflows,
+  version history and roadmap. 240 stale lines on external tools became a
+  short table.
+* **All eight screenshots were retaken from the current code on real data**
+  (`G:\ringforge-artifacts\screenshots-2026-12`, `readme_shots.py`):
+  * the real windows, opened by the launcher's own methods;
+  * the two reports via headless Edge;
+  * run from an export on G:, so no path shows this machine's user.
+  * The API shot is a live request to `httpbin.org/json`, the tester's own
+    test service; `/get` would have echoed this machine's public IP.
+  * No real company's API and no extension with a finding is shown.
+* **Seen in the static report, not done:**
+  * the Combined Scoring card's badge reads "Total: 0";
+  * "Context Score (Descriptive)" shows the whole descriptive score (220),
+    not the context part, which is capped at 15.
+
 **After the release: the Dynamic window scrolls** (on `main`, not in
 v1.13.0). At its minimum size, 1120x720 here, Output and Findings Summary got
 1 px each, and the cards under the settings ran past the window's bottom
