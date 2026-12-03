@@ -908,6 +908,36 @@ def _run_autorunsc_snapshot(
     return result
 
 
+#: Where an Autoruns snapshot comes from. **"autorunsc" stays the default**
+#: until the native enumerator (`dynamic_analysis.asep`, Step 5 of
+#: `docs/ROADMAP.md`) has been compared with it in the guest: changing what a
+#: baseline sees changes `persistence_installed`, so it is measured first.
+AUTORUNS_BACKENDS = ("autorunsc", "native")
+
+
+def _take_autoruns_snapshot(
+    *,
+    backend: str,
+    autorunsc_path: str | Path,
+    output_csv: Path,
+    deep_scan: bool = False,
+    timeout_seconds: int = DEFAULT_AUTORUNS_TIMEOUT_SECONDS,
+) -> dict[str, Any]:
+    """One Autoruns snapshot, from the backend the run is configured with.
+
+    Both write the same CSV, so the diff, the suspicion rules and the scorer
+    cannot tell them apart; the status says which produced it.
+    """
+    if backend == "native":
+        from dynamic_analysis import asep
+
+        return asep.snapshot(output_csv)
+    result = _run_autorunsc_snapshot(autorunsc_path=autorunsc_path, output_csv=output_csv,
+                                     deep_scan=deep_scan, timeout_seconds=timeout_seconds)
+    result.setdefault("backend", "autorunsc")
+    return result
+
+
 def _read_autoruns_csv(csv_path: Path) -> list[dict[str, str]]:
     """
     Read Autorunsc CSV output.
@@ -2398,6 +2428,9 @@ def run_dynamic_analysis(
     autoruns_timeout_seconds = int(config.get("autoruns_timeout_seconds",
                                               DEFAULT_AUTORUNS_TIMEOUT_SECONDS))
     autorunsc_path = Path(config.get("autorunsc_path") or _default_autorunsc_path())
+    autoruns_backend = str(config.get("autoruns_backend") or "autorunsc").lower()
+    if autoruns_backend not in AUTORUNS_BACKENDS:
+        raise ValueError(f"autoruns_backend must be one of {AUTORUNS_BACKENDS}, not {autoruns_backend!r}")
 
     autoruns_before_csv = paths["autoruns"] / "autoruns_before.csv"
     autoruns_after_csv = paths["autoruns"] / "autoruns_after.csv"
@@ -2745,7 +2778,8 @@ def run_dynamic_analysis(
 
         if autoruns_enabled:
             _emit(status_cb, "Snapshotting Autoruns entries (before)...")
-            autoruns_before_status = _run_autorunsc_snapshot(
+            autoruns_before_status = _take_autoruns_snapshot(
+                backend=autoruns_backend,
                 autorunsc_path=autorunsc_path,
                 output_csv=autoruns_before_csv,
                 deep_scan=autoruns_deep_scan,
@@ -3763,7 +3797,8 @@ def run_dynamic_analysis(
 
     if autoruns_enabled and not cancelled:
         _emit(status_cb, "Snapshotting Autoruns entries (after)...")
-        autoruns_after_status = _run_autorunsc_snapshot(
+        autoruns_after_status = _take_autoruns_snapshot(
+            backend=autoruns_backend,
             autorunsc_path=autorunsc_path,
             output_csv=autoruns_after_csv,
             deep_scan=autoruns_deep_scan,

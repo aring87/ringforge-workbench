@@ -449,6 +449,18 @@ what the old ones saw.
 - [ ] Replace the tools that cannot be redistributed: ETW instead of
       Procmon, ASEP enumeration instead of Autorunsc, `pktmon` instead of
       Npcap. Sized in HANDOFF's 14 Sep entry.
+      * **Started 3 Dec, with Autorunsc**, the smallest piece:
+        `dynamic_analysis/asep.py` reads the autostart locations itself and
+        writes Autorunsc's CSV, so the diff and the scorer are unchanged. It
+        reads 899 entries here in under a second; Autorunsc's timeouts cost
+        39 runs.
+      * **It covers every category real persistence used.** Across the 760
+        sweep runs with both Autorunsc snapshots, every new entry was a
+        scheduled task, a logon entry or a service.
+      * **Not the default yet:** `dynamic_autoruns_backend` selects it. Next
+        is `scripts/compare_autoruns_backends.py` in the guest, then the
+        default, on the user's word. HANDOFF, *Pick up here — 3 Dec, Step 5
+        started*.
 - [ ] Re-measure on the step 3 corpus, rules still frozen, and compare.
 
 Only if RingForge goes to other people (not decided):

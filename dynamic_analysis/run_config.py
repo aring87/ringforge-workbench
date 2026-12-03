@@ -132,6 +132,11 @@ def build_config(
             or root / "tools" / "Procmon64.exe"),
         "procmon_config_path": _procmon_config(cfg),
 
+        # "autorunsc" (the default) or "native": `dynamic_analysis.asep`, which
+        # needs nothing installed. Step 5; the default changes only once the
+        # two have been compared in the guest.
+        "autoruns_backend": str(cfg.get("dynamic_autoruns_backend") or "autorunsc"),
+
         "sysmon_enabled": bool(cfg.get("dynamic_sysmon_enabled", True)),
         "pcap_enabled": bool(cfg.get("dynamic_pcap_enabled", True)),
         # Off by default and deliberately so: it installs a traffic diverter,

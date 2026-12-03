@@ -1,0 +1,311 @@
+"""`dynamic_analysis.asep`: autostart locations read natively, in Autorunsc's shape.
+
+Step 5 of `docs/ROADMAP.md` (3 Dec). The registry is injected, so these run on
+any machine and write nothing to the real one; the last class reads the real
+machine, read-only, where there is one.
+"""
+
+from __future__ import annotations
+
+import os
+import shutil
+import struct
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+from dynamic_analysis import asep
+from dynamic_analysis.orchestrator import _read_autoruns_csv, diff_autoruns_snapshots
+
+WINDIR = r"C:\Windows"
+
+
+class FakeRegistry:
+    """Paths match case-insensitively, as the registry's do; names keep their case."""
+
+    def __init__(self, keys: dict[tuple[str, str], dict[str, object]]):
+        self.keys = {(h, p.lower()): (p, v) for (h, p), v in keys.items()}
+
+    def values(self, hive, path):
+        return list(self.keys.get((hive, path.lower()), ("", {}))[1].items())
+
+    def subkeys(self, hive, path):
+        prefix = path.lower() + "\\"
+        return sorted({original[len(prefix):].split("\\")[0] for (h, p), (original, _v) in self.keys.items()
+                       if h == hive and p.startswith(prefix)})
+
+    def modified(self, hive, path):
+        return "20261203-120000"
+
+
+def _enumerator(keys, *, files=(), startup=(), task_root=None):
+    present = {f.lower() for f in files}
+    return asep.Enumerator(
+        FakeRegistry(keys),
+        exists=lambda p: p.lower() in present,
+        describe=lambda p: {"Description": "", "Company": "Contoso" if "contoso" in p.lower() else "",
+                            "Version": ""},
+        startup_folders=list(startup),
+        task_root=task_root or Path(tempfile.gettempdir()) / "no-such-task-store")
+
+
+class TheLaunchStringToItsFile(unittest.TestCase):
+    def setUp(self) -> None:
+        self._env = os.environ.get("SystemRoot")
+        os.environ["SystemRoot"] = WINDIR
+
+    def tearDown(self) -> None:
+        if self._env is None:
+            os.environ.pop("SystemRoot", None)
+        else:
+            os.environ["SystemRoot"] = self._env
+
+    def test_each_shape_windows_writes(self) -> None:
+        files = {r"C:\Program Files\Contoso App\app.exe", r"C:\Windows\System32\ctfmon.exe",
+                 r"C:\Windows\System32\svchost.exe"}
+        exists = lambda p: p in files  # noqa: E731
+        cases = {
+            r'"C:\Program Files\Contoso App\app.exe" --tray': r"C:\Program Files\Contoso App\app.exe",
+            r"C:\Program Files\Contoso App\app.exe --tray": r"C:\Program Files\Contoso App\app.exe",
+            r"%SystemRoot%\System32\svchost.exe -k netsvcs": r"C:\Windows\System32\svchost.exe",
+            r"\SystemRoot\System32\drivers\acpi.sys": r"C:\Windows\System32\drivers\acpi.sys",
+            r"\??\C:\Windows\system32\drivers\x.sys": r"C:\Windows\system32\drivers\x.sys",
+            r"system32\drivers\disk.sys": r"C:\Windows\system32\drivers\disk.sys",
+            "ctfmon": r"C:\Windows\System32\ctfmon.exe",
+            r"rundll32.exe C:\Users\a\AppData\Roaming\x.dll,Start": r"C:\Users\a\AppData\Roaming\x.dll",
+            r'C:\Users\a\AppData\Local\Temp\run.exe /s': r"C:\Users\a\AppData\Local\Temp\run.exe",
+        }
+        for launch, expected in cases.items():
+            with self.subTest(launch=launch):
+                self.assertEqual(asep.image_path(launch, exists=exists), expected)
+
+
+class TheLocations(unittest.TestCase):
+    def setUp(self) -> None:
+        self._env = {k: os.environ.get(k) for k in ("SystemRoot", "USERDOMAIN", "USERNAME")}
+        os.environ.update({"SystemRoot": WINDIR, "USERDOMAIN": "LAB", "USERNAME": "analyst"})
+
+    def tearDown(self) -> None:
+        for k, v in self._env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+    def _by(self, rows, category):
+        return [r for r in rows if r["Category"] == category]
+
+    def test_services_drivers_and_a_svchost_dll(self) -> None:
+        svc = asep._SERVICES
+        rows = _enumerator({
+            ("HKLM", svc + r"\acpi"): {"ImagePath": r"System32\drivers\ACPI.sys", "Type": 1, "Start": 0},
+            ("HKLM", svc + r"\Contoso"): {"ImagePath": r'"C:\Program Files\Contoso\svc.exe"', "Type": 0x10,
+                                          "Start": 2},
+            ("HKLM", svc + r"\Off"): {"ImagePath": r"C:\x\off.exe", "Type": 0x10, "Start": 4},
+            ("HKLM", svc + r"\Schedule"): {"ImagePath": r"%SystemRoot%\system32\svchost.exe -k netsvcs",
+                                           "Type": 0x20, "Start": 2},
+            ("HKLM", svc + r"\Schedule\Parameters"): {"ServiceDll": r"%SystemRoot%\system32\schedsvc.dll"},
+            ("HKLM", svc + r"\NoImage"): {"Type": 0x10},
+        }).run()
+        drivers, services = self._by(rows, "Drivers"), self._by(rows, "Services")
+        self.assertEqual([r["Entry"] for r in drivers], ["acpi"])
+        self.assertEqual(sorted(r["Entry"] for r in services), ["Contoso", "Off", "Schedule"])
+        by_name = {r["Entry"]: r for r in services}
+        self.assertEqual(by_name["Off"]["Enabled"], "disabled")
+        self.assertEqual(by_name["Schedule"]["Image Path"], r"C:\Windows\system32\schedsvc.dll")
+        self.assertEqual(by_name["Contoso"]["Company"], "Contoso")
+
+    def test_logon_winlogon_appinit_hijacks_knowndlls_bootexecute(self) -> None:
+        rows = _enumerator({
+            ("HKLM", asep._RUN_KEYS[0]): {"SecurityHealth": r"%windir%\system32\SecurityHealthSystray.exe"},
+            ("HKCU", asep._RUN_KEYS[0]): {"Updater": r"C:\Users\a\AppData\Roaming\u\u.exe"},
+            ("HKLM", asep._WINLOGON): {"Userinit": r"C:\Windows\system32\userinit.exe,", "Shell": "explorer.exe",
+                                       "DefaultUserName": "someone"},
+            ("HKLM", asep._APPINIT_KEYS[0]): {"AppInit_DLLs": r"C:\a.dll C:\b.dll", "LoadAppInit_DLLs": 1},
+            ("HKLM", asep._IFEO_KEYS[0] + r"\sethc.exe"): {"Debugger": r"C:\Windows\System32\cmd.exe"},
+            ("HKLM", asep._IFEO_KEYS[0] + r"\calc.exe"): {"MitigationOptions": 1},
+            ("HKLM", asep._SESSION_MANAGER + r"\KnownDLLs"): {"kernel32": "kernel32.dll", "DllDirectory": "%x%"},
+            ("HKLM", asep._SESSION_MANAGER): {"BootExecute": ["autocheck autochk *"]},
+        }).run()
+        logon = {r["Entry"]: r for r in self._by(rows, "Logon")}
+        self.assertEqual(logon["SecurityHealth"]["Profile"], asep.SYSTEM_WIDE)
+        self.assertEqual(logon["Updater"]["Profile"], r"LAB\analyst")
+        self.assertEqual(sorted(r["Entry"] for r in self._by(rows, "Winlogon")), ["Shell", "Userinit"])
+        self.assertEqual([r["Entry"] for r in self._by(rows, "AppInit")], [r"C:\a.dll", r"C:\b.dll"])
+        self.assertEqual([r["Entry"] for r in self._by(rows, "Image Hijacks")], ["sethc.exe"])
+        self.assertEqual([r["Image Path"] for r in self._by(rows, "Known DLLs")],
+                         [r"C:\Windows\System32\kernel32.dll"])
+        self.assertEqual([r["Image Path"] for r in self._by(rows, "Boot Execute")],
+                         [r"C:\Windows\System32\autochk.exe"])
+
+
+def _lnk(target: str, arguments: str = "") -> bytes:
+    """A minimal shell link: LinkInfo with a local base path, Unicode arguments."""
+    flags = 0x02 | 0x80 | (0x20 if arguments else 0)
+    header = struct.pack("<I16sI", 0x4C, b"\x01\x14\x02\x00" + b"\x00" * 4 + b"\xc0" + b"\x00" * 6 + b"\x46",
+                         flags) + b"\x00" * (0x4C - 24)
+    base = target.encode("latin-1") + b"\x00"
+    header_size = 0x1C
+    info = struct.pack("<IIIIIII", 0, header_size, 0x01, 0, header_size, 0, 0) + base
+    info = struct.pack("<I", len(info)) + info[4:]
+    strings = b""
+    if arguments:
+        strings = struct.pack("<H", len(arguments)) + arguments.encode("utf-16-le")
+    return header + info + strings
+
+
+class StartupShortcuts(unittest.TestCase):
+    def test_a_shortcut_reads_as_its_target(self) -> None:
+        self.assertEqual(asep.lnk_target(_lnk(r"C:\Tools\agent.exe", "--hidden")),
+                         (r"C:\Tools\agent.exe", "--hidden"))
+        self.assertEqual(asep.lnk_target(b"not a link"), ("", ""))
+
+    def test_a_startup_folder_entry_is_its_target_not_the_folder(self) -> None:
+        # The per-user Startup folder is under AppData; read as the .lnk's own
+        # path, every entry in it would trip the AppData marker.
+        folder = Path(tempfile.mkdtemp()) / "AppData" / "Roaming" / "Startup"
+        folder.mkdir(parents=True)
+        self.addCleanup(shutil.rmtree, folder.parents[2], True)
+        (folder / "Agent.lnk").write_bytes(_lnk(r"C:\Program Files\Contoso\agent.exe", "/tray"))
+        (folder / "desktop.ini").write_text("x", encoding="utf-8")
+        rows = _enumerator({}, startup=[("LAB\\analyst", folder)]).run()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["Image Path"], r"C:\Program Files\Contoso\agent.exe")
+        self.assertEqual(rows[0]["Launch String"], r'"C:\Program Files\Contoso\agent.exe" /tray')
+
+
+TASK = """<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <Settings><Enabled>{enabled}</Enabled></Settings>
+  <Actions Context="Author">
+    <Exec><Command>{command}</Command><Arguments>{arguments}</Arguments></Exec>
+    <ComHandler><ClassId>{{0000}}</ClassId></ComHandler>
+  </Actions>
+</Task>"""
+
+
+class ScheduledTasks(unittest.TestCase):
+    def test_exec_actions_with_their_state(self) -> None:
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, True)
+        (root / "Contoso").mkdir()
+        (root / "Contoso" / "Updater").write_bytes(TASK.format(
+            enabled="true", command=r"C:\Program Files\Contoso\up.exe", arguments="/q").encode("utf-16"))
+        (root / "Off").write_bytes(TASK.format(
+            enabled="false", command="cmd.exe", arguments="/c x").encode("utf-16"))
+        (root / "Broken").write_bytes(b"\x00\x01")
+        e = _enumerator({}, task_root=root)
+        rows = {r["Entry"]: r for r in e.run() if r["Category"] == "Scheduled Tasks"}
+        self.assertEqual(rows["\\Contoso\\Updater"]["Launch String"], r'"C:\Program Files\Contoso\up.exe" /q')
+        self.assertEqual(rows["\\Off"]["Enabled"], "disabled")
+        self.assertNotIn("\\Broken", rows)
+        self.assertIn("Scheduled Tasks", e.categories_read)
+
+    def test_a_store_it_cannot_read_is_named_not_counted_empty(self) -> None:
+        e = _enumerator({}, task_root=Path(tempfile.gettempdir()) / "no-such-task-store")
+        e.run()
+        self.assertNotIn("Scheduled Tasks", e.categories_read)
+        self.assertIn("Scheduled Tasks", e.categories_unread)
+
+    def test_a_store_it_may_not_list_is_named_too(self) -> None:
+        # Unelevated, System32\Tasks exists and cannot be listed; `rglob`
+        # read that as an empty store, with no error and no tasks (3 Dec).
+        from unittest import mock
+
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, True)
+
+        def denied(top, onerror=None, **_k):
+            onerror(PermissionError(5, "Access is denied", str(top)))
+            return iter(())
+
+        e = _enumerator({}, task_root=root)
+        with mock.patch.object(asep.os, "walk", denied):
+            e.scheduled_tasks()
+        self.assertNotIn("Scheduled Tasks", e.categories_read)
+        self.assertIn("Administrator", e.categories_unread["Scheduled Tasks"])
+
+
+class ThroughTheExistingDiff(unittest.TestCase):
+    """The point of the shape: the orchestrator's diff and suspicion rules, unchanged."""
+
+    def test_a_run_key_added_in_appdata_is_new_and_suspicious(self) -> None:
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, True)
+        base = {("HKLM", asep._RUN_KEYS[0]): {"Contoso": r'"C:\Program Files\Contoso\tray.exe"'}}
+        after = dict(base)
+        after[("HKCU", asep._RUN_KEYS[0])] = {"WinUpdate": r"C:\Users\a\AppData\Roaming\wu\wu.exe"}
+        asep.snapshot(tmp / "before.csv", enumerator=_enumerator(base))
+        asep.snapshot(tmp / "after.csv", enumerator=_enumerator(after))
+        diff = diff_autoruns_snapshots(tmp / "before.csv", tmp / "after.csv")
+        self.assertEqual(diff["counts"]["new_entries"], 1)
+        self.assertEqual(diff["counts"]["suspicious_new_entries"], 1)
+        self.assertEqual(diff["new_entries"][0]["entry"], "WinUpdate")
+
+    def test_every_row_reads_back_whatever_a_value_holds(self) -> None:
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, True)
+        rows = [asep._row(**{"Entry Location": "HKLM\\x", "Entry": f"e{i}", "Category": "Logon",
+                             "Version": "27.1\x00\x00B", "Description": "two\r\nlines",
+                             "Launch String": f'"C:\\a, b\\{i}.exe" -x'}) for i in range(3)]
+        asep.write_csv(rows, tmp / "s.csv")
+        back = _read_autoruns_csv(tmp / "s.csv")
+        self.assertEqual(len(back), 3)
+        self.assertEqual(back[0]["Description"], "two lines")
+        self.assertEqual(back[2]["Launch String"], '"C:\\a, b\\2.exe" -x')
+
+    def test_an_empty_read_is_a_failed_snapshot(self) -> None:
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, True)
+        result = asep.snapshot(tmp / "s.csv", enumerator=_enumerator({}))
+        self.assertFalse(result["success"])
+        self.assertIn("no autostart entries", result["error"])
+
+
+class TheBackendSwitch(unittest.TestCase):
+    """Autorunsc stays the default until the two are compared in the guest."""
+
+    def test_the_default_is_autorunsc_and_native_is_one_setting_away(self) -> None:
+        from dynamic_analysis.run_config import build_config
+
+        self.assertEqual(build_config(Path("s.exe"), Path("cases/x"), settings={})["autoruns_backend"],
+                         "autorunsc")
+        native = build_config(Path("s.exe"), Path("cases/x"), settings={"dynamic_autoruns_backend": "native"})
+        self.assertEqual(native["autoruns_backend"], "native")
+
+    def test_each_backend_is_the_one_that_runs(self) -> None:
+        from unittest import mock
+
+        import dynamic_analysis.orchestrator as o
+
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, True)
+        with mock.patch.object(asep, "snapshot", return_value={"success": True, "backend": "native"}) as native:
+            self.assertEqual(o._take_autoruns_snapshot(backend="native", autorunsc_path=tmp / "none.exe",
+                                                       output_csv=tmp / "a.csv")["backend"], "native")
+        native.assert_called_once()
+        result = o._take_autoruns_snapshot(backend="autorunsc", autorunsc_path=tmp / "none.exe",
+                                           output_csv=tmp / "b.csv")
+        self.assertEqual(result["backend"], "autorunsc")
+        self.assertIn("autorunsc executable not found", result["error"])
+
+
+@unittest.skipUnless(sys.platform == "win32", "reads a real Windows registry")
+class OnThisMachine(unittest.TestCase):
+    """Read-only. What a real registry gives, and how fast."""
+
+    def test_a_real_snapshot(self) -> None:
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, True)
+        result = asep.snapshot(tmp / "s.csv")
+        self.assertTrue(result["success"], result)
+        self.assertGreater(result["entries"], 100)
+        self.assertLess(result["seconds"], 60)
+        for category in ("Logon", "Services", "Drivers", "Known DLLs"):
+            self.assertIn(category, result["categories_read"])
+        self.assertEqual(len(_read_autoruns_csv(tmp / "s.csv")), result["entries"])
+
+
+if __name__ == "__main__":
+    unittest.main()

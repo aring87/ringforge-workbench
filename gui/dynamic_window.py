@@ -1726,6 +1726,10 @@ class DynamicAnalysisWindow(tk.Toplevel):
             "dynamic_memory_dump_max_processes": int(self.dump_max_processes_var.get()),
             "dynamic_memory_dump_spawn_redump_seconds": int(self.dump_redump_var.get()),
             "dynamic_memory_yara_enabled": bool(self.memory_yara_enabled_var.get()),
+            # No field for it yet (Step 5, 3 Dec): carried through, so saving
+            # the window keeps a backend chosen in config.json.
+            "dynamic_autoruns_backend": str(
+                (getattr(self.app, "cfg", None) or {}).get("dynamic_autoruns_backend") or "autorunsc"),
         }
 
     def _save_cfg(self):
