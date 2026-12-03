@@ -3858,14 +3858,62 @@ step (move `G:\VMs` off the USB drive) is now also a correctness step.
   already names the shortcut's target; never reading the target at all is
   caught.
 
+**Measured in the guest, later on 3 Dec** (RingForge-Bench, restored to
+`corpus-agent-detonate-59768e3-noselfupdate`, booted headless and driven
+from the host keyboard; armed only for the pull, then contained again).
+* **Run 1 (`898f3fb`, as pushed):** native 872 entries in 2.8 s; Autorunsc
+  ran too.
+  * Matched on entry name: services 305 of 306, drivers 408 of 422,
+    scheduled tasks 103 of 252, logon 11 of 19, Winlogon 0 of 76.
+* **What that found:**
+  * 146 of the missed tasks were COM-handler actions;
+  * 13 drivers have no ImagePath and load from the default path;
+  * a service's DLL is used whatever hosts it, lsass included;
+  * Autoruns files Winlogon's Shell and Userinit under Logon, and under
+    Winlogon puts GP extensions and credential providers;
+  * a flag-only Active Setup stub (`U`) runs its component's class;
+  * also SafeBoot's AlternateShell, the Terminal Server's StartupPrograms,
+    Font Drivers, file-type hijacks, LSA and network providers.
+  * Each one is now read, with a test.
+* **Run 2 (the fixed module, handed over through the share, then the
+  guest's clone reset with `git checkout`):** native 1,134 entries in
+  0.81 s. Matched on entry name, Autorunsc's blank section rows aside:
+
+  | category | native | Autorunsc | matched |
+  |---|---|---|---|
+  | services | 305 | 305 | 305 |
+  | drivers | 422 | 421 | 421 |
+  | scheduled tasks | 260 | 251 | 251 |
+  | logon | 17 | 18 | 16 |
+  | Winlogon | 79 | 75 | 61 |
+  | Known DLLs, network providers, boot execute | 44 | 44 | 44 |
+  | LSA providers | 2 | 3 | 2 |
+
+  * The Winlogon and Logon remainders are names: Autoruns writes
+    `@wlgpclnt.dll,-100` where this writes the extension's display name.
+    That does not affect the diff, which compares each backend only with
+    itself.
+  * Three small gaps from run 2 are fixed since, with tests:
+    * the SecurityProviders list (`credssp.dll`);
+    * `IconServiceLib`;
+    * an `.hta` opened by its own `mshta` counting as a hijack.
+* **Not read, by design for now:** codecs (89), Explorer (74), Winsock
+  (19), print monitors (8), packaged apps (4), IE (2), Office (2). No real
+  run's persistence used them.
+* **Mutations:** 13 of 13 caught after the additions, plus the one
+  equivalent.
+* **Results:** `G:\ringforge-artifacts\step5-asep-20261203\guest-results`.
+  `G:\ringforge-exchange\current` (the 1 Dec smoke run's stale delivery)
+  was moved aside to `current.aside-20261203` before the boot, and left
+  there.
+
 **Next.**
-1. **In the guest, elevated:** `python scripts\compare_autoruns_backends.py
-   <out>`. Both backends run back to back, and the report is matched per
-   category on the entry name. It needs this commit on `main` and the guest
-   pulled.
-2. **Then the default,** on the user's word: `native` where the comparison
-   holds, with the categories it does not read yet named.
-3. **Then `pktmon`**, already the capture fallback, and **ETW for Procmon**,
+1. **The default, on the user's word.** The native reader matches
+   Autorunsc on every task, service and driver, which is where all
+   real persistence landed. Switching changes what a persistence baseline
+   sees, so the held-out re-measurement in ROADMAP Step 5 is what tells
+   whether a verdict moved.
+2. **Then `pktmon`**, already the capture fallback, and **ETW for Procmon**,
    the weeks-long piece.
 
 

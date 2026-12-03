@@ -12,19 +12,29 @@ suspicious-entry rules and the scorer use it unchanged.
 (`AUTORUNS_HIGH_SIGNAL_CATEGORIES`):
 
 * **Logon** -- Run, RunOnce and Policies\\Explorer\\Run, both hives and the
-  32-bit view; the common and per-user Startup folders; Active Setup.
-* **Winlogon** -- Userinit, Shell, Taskman, AppSetup.
+  32-bit view; Winlogon's Userinit, Shell, VmApplet, AppSetup and Taskman, one
+  entry per program as Autoruns files them; SafeBoot's AlternateShell; the
+  Terminal Server's StartupPrograms; the common and per-user Startup folders;
+  Active Setup, a flag-only stub read as its component's class.
+* **Winlogon** -- Group Policy client extensions, legacy Notify packages, and
+  credential, credential-filter and PLAP providers.
 * **AppInit** -- AppInit_DLLs, both views.
-* **Image Hijacks** -- Image File Execution Options with a Debugger.
+* **Image Hijacks** -- Image File Execution Options with a Debugger, and a
+  file type's open command that is not its own.
 * **Known DLLs**, **Boot Execute**.
 * **Services** and **Drivers** -- every service key, split by its Type, with a
-  svchost service's ServiceDll as its image.
-* **Scheduled Tasks** -- the XML task store under System32\\Tasks.
+  shared-process service's ServiceDll as its image and a driver with no
+  ImagePath at its default path; Font Drivers.
+* **LSA Providers** and **Network Providers**.
+* **Scheduled Tasks** -- the XML task store under System32\\Tasks, Exec and
+  COM-handler actions.
 
 **Not yet:** WMI event consumers, Explorer and Internet Explorer add-ons,
-codecs, print monitors, LSA providers and the rest of Autoruns' long tail.
-Those are the next piece, and what this misses is said, not hidden: a snapshot
-records which categories it read.
+codecs, print monitors, Winsock providers, Office add-ins and packaged apps.
+Across 760 real sweep runs no new entry landed in any of them, and what this
+misses is said, not hidden: a snapshot records which categories it read.
+**Measured against Autorunsc in the guest, 3 Dec:** HANDOFF, *Pick up here --
+3 Dec, Step 5 started*.
 
 **Not Autorunsc's output, and not meant to be.** Image paths, descriptions
 and timestamps are this module's own reading. Both snapshots of a run come
@@ -63,7 +73,6 @@ _WOW_RUN_KEYS = (
     r"Software\Wow6432Node\Microsoft\Windows\CurrentVersion\RunOnce",
 )
 _WINLOGON = r"Software\Microsoft\Windows NT\CurrentVersion\Winlogon"
-_WINLOGON_VALUES = ("Userinit", "Shell", "Taskman", "AppSetup")
 _APPINIT_KEYS = (r"Software\Microsoft\Windows NT\CurrentVersion\Windows",
                  r"Software\Wow6432Node\Microsoft\Windows NT\CurrentVersion\Windows")
 _IFEO_KEYS = (r"Software\Microsoft\Windows NT\CurrentVersion\Image File Execution Options",
@@ -71,6 +80,18 @@ _IFEO_KEYS = (r"Software\Microsoft\Windows NT\CurrentVersion\Image File Executio
 _ACTIVE_SETUP = r"Software\Microsoft\Active Setup\Installed Components"
 _SESSION_MANAGER = r"System\CurrentControlSet\Control\Session Manager"
 _SERVICES = r"System\CurrentControlSet\Services"
+_CLSID = r"Software\Classes\CLSID"
+_GP_EXTENSIONS = r"Software\Microsoft\Windows NT\CurrentVersion\Winlogon\GPExtensions"
+_AUTHENTICATION = r"Software\Microsoft\Windows\CurrentVersion\Authentication"
+_FONT_DRIVERS = r"Software\Microsoft\Windows NT\CurrentVersion\Font Drivers"
+_LSA = r"System\CurrentControlSet\Control\Lsa"
+_SECURITY_PROVIDERS = r"System\CurrentControlSet\Control\SecurityProviders"
+_NETWORK_PROVIDER_ORDER = r"System\CurrentControlSet\Control\NetworkProvider\Order"
+_TS_STARTUP = r"System\CurrentControlSet\Control\Terminal Server\Wds\rdpwd"
+_SAFEBOOT = r"System\CurrentControlSet\Control\SafeBoot"
+#: File types whose open command a hijack replaces. Listed only when the
+#: command is not the type's own `"%1" %*`.
+_HIJACK_TYPES = ("exefile", "comfile", "batfile", "cmdfile", "htafile", "piffile", "htmlfile")
 
 #: Service Type bits that mean a kernel or file-system driver.
 _DRIVER_TYPES = 0x1 | 0x2 | 0x8
@@ -380,21 +401,59 @@ class Enumerator:
 
     # -- the locations ----------------------------------------------------
 
+    def _clsid_dll(self, clsid: str) -> str:
+        """A COM class's in-process server, the DLL a class ID loads."""
+        if not clsid:
+            return ""
+        values = dict(self.reg.values("HKLM", f"{_CLSID}\\{clsid}\\InprocServer32"))
+        dll = _as_text(values.get("")).strip().strip('"')
+        return _canonical(os.path.expandvars(dll), self.exists) if dll else ""
+
+    def _listed(self, hive: str, path: str, value_name: str, category: str, *,
+                profile: str = SYSTEM_WIDE, separators: str = ",") -> None:
+        """One value holding a list of programs, each its own entry, as
+        Autoruns lists Winlogon's Userinit or rdpwd's StartupPrograms."""
+        when = self.reg.modified(hive, path)
+        for name, value in self.reg.values(hive, path):
+            if name.lower() != value_name.lower():
+                continue
+            items = value if isinstance(value, (list, tuple)) else re.split(f"[{separators}]", _as_text(value))
+            for item in (str(i).strip() for i in items):
+                if item:
+                    self._add(location=f"{hive}\\{path}\\{name}", entry=item, category=category,
+                              launch=item, profile=profile, when=when)
+
     def logon(self) -> None:
         user = _user_profile()
         for path in _RUN_KEYS + _WOW_RUN_KEYS:
             self._values("HKLM", path, "Logon")
         for path in _RUN_KEYS:
             self._values("HKCU", path, "Logon", profile=user)
+        # Autoruns files Winlogon's programs under Logon, one entry per item.
+        for value_name in ("Userinit", "Shell", "VmApplet", "AppSetup", "Taskman"):
+            self._listed("HKLM", _WINLOGON, value_name, "Logon")
+        self._listed("HKCU", _WINLOGON, "Shell", "Logon", profile=user)
+        self._listed("HKLM", _SAFEBOOT, "AlternateShell", "Logon")
+        self._listed("HKLM", _TS_STARTUP, "StartupPrograms", "Logon")
+        self._listed("HKLM", _APPINIT_KEYS[0], "IconServiceLib", "Logon")
         for profile, folder in self.startup_folders:
             self._startup_folder(folder, profile)
         for clsid in self.reg.subkeys("HKLM", _ACTIVE_SETUP):
             key = f"{_ACTIVE_SETUP}\\{clsid}"
             values = dict(self.reg.values("HKLM", key))
             stub = _as_text(values.get("StubPath")).strip()
-            if stub:
-                self._add(location=f"HKLM\\{_ACTIVE_SETUP}", entry=_as_text(values.get("")) or clsid,
-                          category="Logon", launch=stub, when=self.reg.modified("HKLM", key))
+            if not stub:
+                continue
+            image = image_path(stub, exists=self.exists)
+            if not image.lower().endswith(_EXEC_SUFFIXES):
+                # A stub path that is only a flag ("U", "/UserInstall") is
+                # run against the component's own class: its key name is a
+                # class ID, and the DLL it loads is the image (3 Dec, guest).
+                dll = self._clsid_dll(clsid)
+                if dll:
+                    stub, image = Path(dll).name, dll
+            self._add(location=f"HKLM\\{_ACTIVE_SETUP}", entry=_as_text(values.get("")) or clsid,
+                      category="Logon", launch=stub, when=self.reg.modified("HKLM", key), image=image)
         self.categories_read.append("Logon")
 
     def _startup_folder(self, folder: Path, profile: str) -> None:
@@ -418,8 +477,25 @@ class Enumerator:
                       profile=profile, when=_mtime_text(item), image=image)
 
     def winlogon(self) -> None:
-        self._values("HKLM", _WINLOGON, "Winlogon", only=_WINLOGON_VALUES)
-        self._values("HKCU", _WINLOGON, "Winlogon", only=("Shell",), profile=_user_profile())
+        """What Autoruns calls Winlogon: Group Policy client extensions, the
+        legacy Notify packages, and the credential and PLAP providers that
+        sit in the logon path -- a credential provider sees the password."""
+        for parent, value in ((_GP_EXTENSIONS, "DllName"), (f"{_WINLOGON}\\Notify", "DllName")):
+            for sub in self.reg.subkeys("HKLM", parent):
+                key = f"{parent}\\{sub}"
+                values = dict(self.reg.values("HKLM", key))
+                dll = _as_text(values.get(value)).strip()
+                if dll:
+                    self._add(location=f"HKLM\\{parent}", entry=_as_text(values.get("")) or sub,
+                              category="Winlogon", launch=dll, when=self.reg.modified("HKLM", key))
+        for kind in ("Credential Providers", "Credential Provider Filters", "PLAP Providers"):
+            parent = f"{_AUTHENTICATION}\\{kind}"
+            for clsid in self.reg.subkeys("HKLM", parent):
+                key = f"{parent}\\{clsid}"
+                dll = self._clsid_dll(clsid)
+                self._add(location=f"HKLM\\{parent}", entry=_as_text(dict(self.reg.values("HKLM", key)).get(""))
+                          or clsid, category="Winlogon", launch=dll or clsid,
+                          when=self.reg.modified("HKLM", key), image=dll)
         self.categories_read.append("Winlogon")
 
     def appinit(self) -> None:
@@ -442,6 +518,17 @@ class Enumerator:
                     if name.lower() == "debugger" and _as_text(value).strip():
                         self._add(location=f"HKLM\\{base}", entry=exe, category="Image Hijacks",
                                   launch=_as_text(value).strip(), when=self.reg.modified("HKLM", key))
+        for file_type in _HIJACK_TYPES:
+            key = f"Software\\Classes\\{file_type}\\Shell\\Open\\Command"
+            command = _as_text(dict(self.reg.values("HKLM", key)).get("")).strip()
+            # A type that runs itself ("%1" %*) is the default, not a hijack,
+            # and so is an .hta opened by mshta, its own handler.
+            default = (command.replace('"', "").startswith("%1")
+                       or (file_type == "htafile" and Path(image_path(command, exists=self.exists)).name.lower()
+                           == "mshta.exe"))
+            if command and not default:
+                self._add(location=f"HKLM\\{key}\\(Default)", entry=command, category="Image Hijacks",
+                          launch=command, when=self.reg.modified("HKLM", key))
         self.categories_read.append("Image Hijacks")
 
     def known_dlls(self) -> None:
@@ -482,22 +569,77 @@ class Enumerator:
             key = f"{_SERVICES}\\{name}"
             values = dict(self.reg.values("HKLM", key))
             launch = _as_text(values.get("ImagePath")).strip()
-            if not launch:
-                continue
             try:
                 service_type = int(values.get("Type") or 0)
                 start = int(values.get("Start") if values.get("Start") is not None else 3)
             except (TypeError, ValueError):
                 service_type, start = 0, 3
-            category = "Drivers" if service_type & _DRIVER_TYPES else "Services"
+            is_driver = bool(service_type & _DRIVER_TYPES)
             image = None
-            dll = _as_text(dict(self.reg.values("HKLM", f"{key}\\Parameters")).get("ServiceDll")).strip()
-            if dll and "svchost" in launch.lower():
+            if not launch:
+                if not is_driver or not service_type:
+                    continue
+                # A driver with no ImagePath loads from the default place,
+                # as Beep, Npfs and exfat do (13 of them in the guest, 3 Dec).
+                launch = image = os.path.join(_windir(), "System32", "Drivers", f"{name}.sys")
+            # A shared-process service's own code is its DLL, whatever hosts
+            # it: svchost, and lsass for EFS, KeyIso and Netlogon.
+            dll = _as_text(dict(self.reg.values("HKLM", f"{key}\\Parameters")).get("ServiceDll")
+                           or values.get("ServiceDll")).strip()
+            if dll:
                 image = _canonical(os.path.expandvars(dll), self.exists)
-            self._add(location=f"HKLM\\{_SERVICES}", entry=name, category=category, launch=launch,
-                      enabled="disabled" if start == 4 else "enabled",
+            self._add(location=f"HKLM\\{_SERVICES}", entry=name, category="Drivers" if is_driver else "Services",
+                      launch=launch, enabled="disabled" if start == 4 else "enabled",
                       when=self.reg.modified("HKLM", key), image=image)
+        when = self.reg.modified("HKLM", _FONT_DRIVERS)
+        for name, value in self.reg.values("HKLM", _FONT_DRIVERS):
+            dll = _as_text(value).strip()
+            if dll:
+                self._add(location=f"HKLM\\{_FONT_DRIVERS}", entry=name, category="Drivers", launch=dll,
+                          when=when, image=os.path.join(_windir(), "System32", dll))
         self.categories_read.extend(["Services", "Drivers"])
+
+    def lsa_providers(self) -> None:
+        """Authentication, notification and security packages: each is a DLL
+        lsass loads, and a password filter sees every password change."""
+        for path, names in ((_LSA, ("Authentication Packages", "Notification Packages", "Security Packages")),
+                            (f"{_LSA}\\OSConfig", ("Security Packages",))):
+            when = self.reg.modified("HKLM", path)
+            for name, value in self.reg.values("HKLM", path):
+                if name not in names:
+                    continue
+                packages = value if isinstance(value, (list, tuple)) else _as_text(value).split()
+                for package in (str(p).strip().strip('"') for p in packages):
+                    if not package:
+                        continue
+                    dll = package if package.lower().endswith(".dll") else package + ".dll"
+                    self._add(location=f"HKLM\\{path}\\{name}", entry=package, category="LSA Providers",
+                              launch=package, when=when, image=os.path.join(_windir(), "System32", dll))
+        # The SSP list in its older home: credssp.dll, in the guest (3 Dec).
+        for name, value in self.reg.values("HKLM", _SECURITY_PROVIDERS):
+            if name.lower() != "securityproviders":
+                continue
+            for dll in (d.strip() for d in _as_text(value).split(",")):
+                if dll:
+                    self._add(location=f"HKLM\\{_SECURITY_PROVIDERS}\\{name}", entry=dll,
+                              category="LSA Providers", launch=dll,
+                              when=self.reg.modified("HKLM", _SECURITY_PROVIDERS),
+                              image=os.path.join(_windir(), "System32", dll))
+        self.categories_read.append("LSA Providers")
+
+    def network_providers(self) -> None:
+        """The providers every logon's credentials are offered to, in order."""
+        when = self.reg.modified("HKLM", _NETWORK_PROVIDER_ORDER)
+        order = _as_text(dict(self.reg.values("HKLM", _NETWORK_PROVIDER_ORDER)).get("ProviderOrder"))
+        for provider in (p.strip() for p in order.split(",")):
+            if not provider:
+                continue
+            path = _as_text(dict(self.reg.values("HKLM", f"{_SERVICES}\\{provider}\\NetworkProvider"))
+                            .get("ProviderPath")).strip()
+            self._add(location=f"HKLM\\{_NETWORK_PROVIDER_ORDER}", entry=provider, category="Network Providers",
+                      launch=path or provider, when=when,
+                      image=_canonical(os.path.expandvars(path), self.exists) if path else "")
+        self.categories_read.append("Network Providers")
 
     def scheduled_tasks(self) -> None:
         """The task store. **Unelevated it cannot be listed at all**, and
@@ -523,20 +665,30 @@ class Enumerator:
                 self.unreadable_tasks += 1
                 continue
             task_name = "\\" + str(path.relative_to(self.task_root))
-            for launch, enabled in _task_actions(raw):
-                self._add(location="Task Scheduler", entry=task_name, category="Scheduled Tasks",
-                          launch=launch, enabled=enabled, when=_mtime_text(path))
+            for kind, first, second, enabled in _task_actions(raw):
+                if kind == "com":
+                    # A COM handler runs a class's DLL: 146 of the 149 tasks
+                    # only Autorunsc saw in the guest (3 Dec) were these.
+                    dll = self._clsid_dll(first)
+                    self._add(location="Task Scheduler", entry=task_name, category="Scheduled Tasks",
+                              launch=f"{dll or first} {second}".strip(), enabled=enabled,
+                              when=_mtime_text(path), image=dll)
+                else:
+                    self._add(location="Task Scheduler", entry=task_name, category="Scheduled Tasks",
+                              launch=first, enabled=enabled, when=_mtime_text(path))
         self.categories_read.append("Scheduled Tasks")
 
     def run(self) -> list[dict[str, str]]:
-        for step in (self.logon, self.winlogon, self.appinit, self.image_hijacks,
-                     self.known_dlls, self.boot_execute, self.services, self.scheduled_tasks):
+        for step in (self.logon, self.winlogon, self.appinit, self.image_hijacks, self.known_dlls,
+                     self.boot_execute, self.services, self.lsa_providers, self.network_providers,
+                     self.scheduled_tasks):
             step()
         return self.rows
 
 
-def _task_actions(raw: bytes) -> list[tuple[str, str]]:
-    """A task file's Exec actions, as (launch string, enabled)."""
+def _task_actions(raw: bytes) -> list[tuple[str, str, str, str]]:
+    """A task file's actions, as (kind, first, second, enabled): ("exec",
+    launch string, "", ...) or ("com", class ID, data, ...)."""
     text = ""
     for encoding in ("utf-16", "utf-8-sig"):
         try:
@@ -572,7 +724,13 @@ def _task_actions(raw: bytes) -> list[tuple[str, str]]:
                  else (command.text or "").strip() if command is not None else ""),
                 (arguments.text or "").strip() if arguments is not None else "") if part)
             if launch:
-                out.append((launch, enabled))
+                out.append(("exec", launch, "", enabled))
+        elif action.tag.endswith("ComHandler"):
+            clsid = find(action, "ClassId")
+            data = find(action, "Data")
+            if clsid is not None and (clsid.text or "").strip():
+                out.append(("com", clsid.text.strip(), (data.text or "").strip() if data is not None else "",
+                            enabled))
     return out
 
 

@@ -38,6 +38,10 @@ def _key(row: dict[str, str]) -> tuple[str, str]:
 
 
 def compare(native: list[dict[str, str]], autorunsc: list[dict[str, str]]) -> dict:
+    # Autorunsc writes a blank row (a category and a location, no entry) for
+    # each location it reports; those are section headings, not entries.
+    native = [r for r in native if r.get("Entry", "").strip()]
+    autorunsc = [r for r in autorunsc if r.get("Entry", "").strip()]
     by_cat: dict[str, dict] = {}
     n_keys = collections.defaultdict(set)
     a_keys = collections.defaultdict(set)

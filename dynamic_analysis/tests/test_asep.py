@@ -131,13 +131,129 @@ class TheLocations(unittest.TestCase):
         logon = {r["Entry"]: r for r in self._by(rows, "Logon")}
         self.assertEqual(logon["SecurityHealth"]["Profile"], asep.SYSTEM_WIDE)
         self.assertEqual(logon["Updater"]["Profile"], r"LAB\analyst")
-        self.assertEqual(sorted(r["Entry"] for r in self._by(rows, "Winlogon")), ["Shell", "Userinit"])
+        # Winlogon's programs are Logon entries, one per item, as Autoruns
+        # files them; a value that is not a program is not read.
+        self.assertIn(r"C:\Windows\system32\userinit.exe", logon)
+        self.assertEqual(logon["explorer.exe"]["Entry Location"], "HKLM\\" + asep._WINLOGON + "\\Shell")
+        self.assertNotIn("someone", logon)
+        self.assertEqual(self._by(rows, "Winlogon"), [])
         self.assertEqual([r["Entry"] for r in self._by(rows, "AppInit")], [r"C:\a.dll", r"C:\b.dll"])
         self.assertEqual([r["Entry"] for r in self._by(rows, "Image Hijacks")], ["sethc.exe"])
         self.assertEqual([r["Image Path"] for r in self._by(rows, "Known DLLs")],
                          [r"C:\Windows\System32\kernel32.dll"])
         self.assertEqual([r["Image Path"] for r in self._by(rows, "Boot Execute")],
                          [r"C:\Windows\System32\autochk.exe"])
+
+
+class WhatTheGuestComparisonAdded(unittest.TestCase):
+    """Each location Autorunsc read in the guest (3 Dec) and the first piece did not."""
+
+    def setUp(self) -> None:
+        self._env = os.environ.get("SystemRoot")
+        os.environ["SystemRoot"] = WINDIR
+
+    def tearDown(self) -> None:
+        if self._env is None:
+            os.environ.pop("SystemRoot", None)
+        else:
+            os.environ["SystemRoot"] = self._env
+
+    def _rows(self, keys, **kw):
+        rows = _enumerator(keys, **kw).run()
+        return {(r["Category"], r["Entry"]): r for r in rows}
+
+    def test_a_flag_only_active_setup_stub_is_its_class(self) -> None:
+        clsid = "{89820200-ECBD-11cf-8B85-00AA005B4340}"
+        rows = self._rows({
+            ("HKLM", asep._ACTIVE_SETUP + "\\" + clsid): {"": "Windows Desktop Update", "StubPath": "U"},
+            ("HKLM", asep._CLSID + "\\" + clsid + r"\InprocServer32"): {"": r"%SystemRoot%\system32\shell32.dll"},
+        })
+        row = rows[("Logon", "Windows Desktop Update")]
+        self.assertEqual(row["Image Path"], r"C:\Windows\system32\shell32.dll")
+        self.assertEqual(row["Launch String"], "shell32.dll")
+
+    def test_drivers_without_an_image_path_and_services_in_lsass(self) -> None:
+        svc = asep._SERVICES
+        rows = self._rows({
+            ("HKLM", svc + r"\Beep"): {"Type": 1, "Start": 1},
+            ("HKLM", svc + r"\NoTypeNoPath"): {"Start": 3},
+            ("HKLM", svc + r"\KeyIso"): {"ImagePath": r"%SystemRoot%\system32\lsass.exe", "Type": 0x20},
+            ("HKLM", svc + r"\KeyIso\Parameters"): {"ServiceDll": r"%SystemRoot%\system32\keyiso.dll"},
+            ("HKLM", asep._FONT_DRIVERS): {"Adobe Type Manager": "atmfd.dll"},
+        })
+        self.assertEqual(rows[("Drivers", "Beep")]["Image Path"], r"C:\Windows\System32\Drivers\Beep.sys")
+        self.assertNotIn(("Services", "NoTypeNoPath"), rows)
+        self.assertEqual(rows[("Services", "KeyIso")]["Image Path"], r"C:\Windows\system32\keyiso.dll")
+        self.assertEqual(rows[("Drivers", "Adobe Type Manager")]["Image Path"], r"C:\Windows\System32\atmfd.dll")
+
+    def test_winlogon_is_extensions_and_providers(self) -> None:
+        cp = "{60b78e88-ead8-445c-9cfd-0b87f74ea6cd}"
+        rows = self._rows({
+            ("HKLM", asep._GP_EXTENSIONS + r"\{827D319E-6EAC-11D2-A4EA-00C04F79F83A}"):
+                {"": "Security", "DllName": "scecli.dll"},
+            ("HKLM", asep._AUTHENTICATION + "\\Credential Providers\\" + cp): {"": "PasswordProvider"},
+            ("HKLM", asep._CLSID + "\\" + cp + r"\InprocServer32"): {"": r"C:\Windows\System32\credprovs.dll"},
+        })
+        self.assertEqual(rows[("Winlogon", "Security")]["Launch String"], "scecli.dll")
+        self.assertEqual(rows[("Winlogon", "PasswordProvider")]["Image Path"], r"C:\Windows\System32\credprovs.dll")
+
+    def test_logon_shells_and_startup_programs(self) -> None:
+        rows = self._rows({
+            ("HKLM", asep._SAFEBOOT): {"AlternateShell": "cmd.exe"},
+            ("HKLM", asep._TS_STARTUP): {"StartupPrograms": "rdpclip"},
+        })
+        self.assertIn(("Logon", "cmd.exe"), rows)
+        self.assertIn(("Logon", "rdpclip"), rows)
+
+    def test_a_hijacked_open_command_and_not_a_default_one(self) -> None:
+        rows = self._rows({
+            ("HKLM", r"Software\Classes\exefile\Shell\Open\Command"): {"": '"%1" %*'},
+            ("HKLM", r"Software\Classes\htmlfile\Shell\Open\Command"): {"": r'"C:\x\evil.exe" %1'},
+        })
+        hijacks = [k for k in rows if k[0] == "Image Hijacks"]
+        self.assertEqual(hijacks, [("Image Hijacks", r'"C:\x\evil.exe" %1')])
+
+    def test_an_hta_opened_by_mshta_is_its_default(self) -> None:
+        rows = self._rows({("HKLM", r"Software\Classes\htafile\Shell\Open\Command"):
+                           {"": r'C:\Windows\SysWOW64\mshta.exe "%1" %*'}})
+        self.assertEqual([k for k in rows if k[0] == "Image Hijacks"], [])
+
+    def test_the_icon_service_and_the_older_ssp_list(self) -> None:
+        rows = self._rows({
+            ("HKLM", asep._APPINIT_KEYS[0]): {"IconServiceLib": "IconCodecService.dll"},
+            ("HKLM", asep._SECURITY_PROVIDERS): {"SecurityProviders": "credssp.dll"},
+        })
+        self.assertIn(("Logon", "IconCodecService.dll"), rows)
+        self.assertEqual(rows[("LSA Providers", "credssp.dll")]["Image Path"], r"C:\Windows\System32\credssp.dll")
+
+    def test_lsa_and_network_providers(self) -> None:
+        rows = self._rows({
+            ("HKLM", asep._LSA): {"Notification Packages": ["scecli", "rassfm"],
+                                  "Security Packages": ['""'], "Authentication Packages": ["msv1_0"]},
+            ("HKLM", asep._NETWORK_PROVIDER_ORDER): {"ProviderOrder": "RDPNP,LanmanWorkstation"},
+            ("HKLM", asep._SERVICES + r"\RDPNP\NetworkProvider"): {"ProviderPath": r"%SystemRoot%\System32\drprov.dll"},
+        })
+        self.assertEqual(rows[("LSA Providers", "rassfm")]["Image Path"], r"C:\Windows\System32\rassfm.dll")
+        self.assertNotIn(("LSA Providers", ""), rows)
+        self.assertEqual(rows[("Network Providers", "RDPNP")]["Image Path"], r"C:\Windows\System32\drprov.dll")
+        self.assertIn(("Network Providers", "LanmanWorkstation"), rows)
+
+    def test_a_com_handler_task_is_its_class_dll(self) -> None:
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, True)
+        clsid = "{84F0FAE1-C27B-4F6F-807B-28CF6F96287D}"
+        (root / "NGEN").write_bytes(TASK_COM.format(clsid=clsid).encode("utf-16"))
+        rows = self._rows({("HKLM", asep._CLSID + "\\" + clsid + r"\InprocServer32"):
+                           {"": r"C:\Windows\System32\mscoree.dll"}}, task_root=root)
+        row = rows[("Scheduled Tasks", "\\NGEN")]
+        self.assertEqual(row["Image Path"], r"C:\Windows\System32\mscoree.dll")
+        self.assertEqual(row["Launch String"], r"C:\Windows\System32\mscoree.dll /RuntimeWide")
+
+
+TASK_COM = """<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <Actions Context="Author"><ComHandler><ClassId>{clsid}</ClassId><Data>/RuntimeWide</Data></ComHandler></Actions>
+</Task>"""
 
 
 def _lnk(target: str, arguments: str = "") -> bytes:
@@ -196,10 +312,13 @@ class ScheduledTasks(unittest.TestCase):
             enabled="false", command="cmd.exe", arguments="/c x").encode("utf-16"))
         (root / "Broken").write_bytes(b"\x00\x01")
         e = _enumerator({}, task_root=root)
-        rows = {r["Entry"]: r for r in e.run() if r["Category"] == "Scheduled Tasks"}
-        self.assertEqual(rows["\\Contoso\\Updater"]["Launch String"], r'"C:\Program Files\Contoso\up.exe" /q')
-        self.assertEqual(rows["\\Off"]["Enabled"], "disabled")
-        self.assertNotIn("\\Broken", rows)
+        tasks = [r for r in e.run() if r["Category"] == "Scheduled Tasks"]
+        # Each action is its own row; the template's COM handler names an
+        # unregistered class, so it keeps the class ID as its launch string.
+        updater = [r["Launch String"] for r in tasks if r["Entry"] == "\\Contoso\\Updater"]
+        self.assertEqual(updater, [r'"C:\Program Files\Contoso\up.exe" /q', "{0000}"])
+        self.assertEqual({r["Enabled"] for r in tasks if r["Entry"] == "\\Off"}, {"disabled"})
+        self.assertNotIn("\\Broken", {r["Entry"] for r in tasks})
         self.assertIn("Scheduled Tasks", e.categories_read)
 
     def test_a_store_it_cannot_read_is_named_not_counted_empty(self) -> None:

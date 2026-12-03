@@ -457,10 +457,12 @@ what the old ones saw.
       * **It covers every category real persistence used.** Across the 760
         sweep runs with both Autorunsc snapshots, every new entry was a
         scheduled task, a logon entry or a service.
-      * **Not the default yet:** `dynamic_autoruns_backend` selects it. Next
-        is `scripts/compare_autoruns_backends.py` in the guest, then the
-        default, on the user's word. HANDOFF, *Pick up here — 3 Dec, Step 5
-        started*.
+      * **Compared with Autorunsc in the guest, 3 Dec:** after the fixes
+        the first comparison asked for, it matches every scheduled task
+        (251), service (305) and driver (421) Autorunsc lists, in 0.8 s.
+      * **Not the default yet:** `dynamic_autoruns_backend` selects it. The
+        default waits for the user's word. HANDOFF, *Pick up here — 3 Dec,
+        Step 5 started*.
 - [ ] Re-measure on the step 3 corpus, rules still frozen, and compare.
 
 Only if RingForge goes to other people (not decided):
