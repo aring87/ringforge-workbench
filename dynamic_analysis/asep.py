@@ -26,11 +26,13 @@ suspicious-entry rules and the scorer use it unchanged.
   shared-process service's ServiceDll as its image and a driver with no
   ImagePath at its default path; Font Drivers.
 * **LSA Providers** and **Network Providers**.
+* **WMI** -- permanent event subscriptions whose consumer runs a command or
+  a script, with the filter that triggers them.
 * **Scheduled Tasks** -- the XML task store under System32\\Tasks, Exec and
   COM-handler actions.
 
-**Not yet:** WMI event consumers, Explorer and Internet Explorer add-ons,
-codecs, print monitors, Winsock providers, Office add-ins and packaged apps.
+**Not yet:** Explorer and Internet Explorer add-ons, codecs, print monitors,
+Winsock providers, Office add-ins and packaged apps.
 Across 760 real sweep runs no new entry landed in any of them, and what this
 misses is said, not hidden: a snapshot records which categories it read.
 **Measured against Autorunsc in the guest, 3 Dec:** HANDOFF, *Pick up here --
@@ -46,6 +48,7 @@ from __future__ import annotations
 
 import csv
 import ctypes
+import json
 import os
 import re
 import struct
@@ -89,6 +92,65 @@ _SECURITY_PROVIDERS = r"System\CurrentControlSet\Control\SecurityProviders"
 _NETWORK_PROVIDER_ORDER = r"System\CurrentControlSet\Control\NetworkProvider\Order"
 _TS_STARTUP = r"System\CurrentControlSet\Control\Terminal Server\Wds\rdpwd"
 _SAFEBOOT = r"System\CurrentControlSet\Control\SafeBoot"
+#: WMI's permanent subscriptions: each bound consumer, with its filter's
+#: query, as JSON. Read through PowerShell's CIM cmdlets because Python has no
+#: WMI client without a third-party package; 0.1 s on the bench, unelevated.
+_WMI_SCRIPT = r"""
+$ErrorActionPreference = 'Stop'
+$ns = 'root/subscription'
+$queries = @{}
+foreach ($f in @(Get-CimInstance -Namespace $ns -ClassName __EventFilter)) { $queries[$f.Name] = $f.Query }
+$consumers = @{}
+foreach ($c in @(Get-CimInstance -Namespace $ns -ClassName __EventConsumer)) {
+  $consumers[$c.CimClass.CimClassName + '|' + $c.Name] = $c
+}
+$out = foreach ($b in @(Get-CimInstance -Namespace $ns -ClassName __FilterToConsumerBinding)) {
+  $ref = $b.Consumer
+  $c = $consumers[$ref.CimClass.CimClassName + '|' + $ref.Name]
+  [pscustomobject]@{
+    class = $ref.CimClass.CimClassName; name = $ref.Name
+    filter = $b.Filter.Name; query = $queries[$b.Filter.Name]
+    command = $c.CommandLineTemplate; executable = $c.ExecutablePath
+    script_file = $c.ScriptFileName; engine = $c.ScriptingEngine
+    script_length = ([string]$c.ScriptText).Length
+  }
+}
+ConvertTo-Json -InputObject @($out) -Depth 3 -Compress
+"""
+
+#: The consumer classes that run something. The others write an event-log
+#: record, a file or a mail, and Autoruns lists none of them: it showed no WMI
+#: entry in the guest, whose store holds Windows' own SCM Event Log Consumer.
+_WMI_EXECUTING = ("CommandLineEventConsumer", "ActiveScriptEventConsumer")
+
+
+def wmi_bindings(timeout: int = 60) -> list[dict[str, Any]]:
+    """Every bound permanent consumer in root\\subscription; raises OSError
+    when the store cannot be read, so the category is named unread."""
+    import subprocess
+
+    from static_triage_engine.proc import no_window
+
+    try:
+        done = subprocess.run(
+            ["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+             "-Command", _WMI_SCRIPT],
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+            timeout=timeout, creationflags=no_window())
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise OSError(f"the WMI query did not run: {exc}") from exc
+    if done.returncode != 0:
+        raise OSError(f"the WMI query failed: {(done.stderr or done.stdout).strip()[:300]}")
+    text = done.stdout.strip()
+    if not text:
+        return []
+    try:
+        data = json.loads(text)
+    except ValueError as exc:
+        raise OSError(f"the WMI query's output was not JSON: {text[:200]}") from exc
+    return [d for d in (data if isinstance(data, list) else [data]) if isinstance(d, dict)]
+
+
 #: File types whose open command a hijack replaces. Listed only when the
 #: command is not the type's own `"%1" %*`.
 _HIJACK_TYPES = ("exefile", "comfile", "batfile", "cmdfile", "htafile", "piffile", "htmlfile")
@@ -361,8 +423,10 @@ class Enumerator:
                  exists: Callable[[str], bool] = os.path.isfile,
                  describe: Callable[[str], dict[str, str]] = version_info,
                  startup_folders: Iterable[tuple[str, Path]] | None = None,
-                 task_root: Path | None = None) -> None:
+                 task_root: Path | None = None,
+                 wmi: Callable[[], list[dict[str, Any]]] | None = None) -> None:
         self.reg = registry if registry is not None else WinRegistry()
+        self.wmi = wmi if wmi is not None else wmi_bindings
         self.exists = exists
         self.describe = describe
         self.startup_folders = list(startup_folders) if startup_folders is not None else _startup_folders()
@@ -641,6 +705,50 @@ class Enumerator:
                       image=_canonical(os.path.expandvars(path), self.exists) if path else "")
         self.categories_read.append("Network Providers")
 
+    def wmi_consumers(self) -> None:
+        """Permanent WMI event subscriptions that run something: a filter, a
+        consumer and the binding between them, which survives a reboot and
+        needs no file in any autostart folder. `"wmi"` is one of the scorer's
+        high-signal persistence categories (`AUTORUNS_HIGH_SIGNAL_CATEGORIES`),
+        and Autorunsc read it, so the native reader has to as well (3 Dec)."""
+        try:
+            bindings = self.wmi()
+        except OSError as exc:
+            self.categories_unread["WMI"] = str(exc)
+            return
+        for b in bindings:
+            kind = str(b.get("class") or "")
+            if kind not in _WMI_EXECUTING:
+                continue
+            image = None
+            if kind == "CommandLineEventConsumer":
+                launch = str(b.get("command") or b.get("executable") or "").strip()
+                if not launch:
+                    continue
+            elif b.get("script_file"):
+                launch = image = str(b["script_file"]).strip()
+            else:
+                # An inline script runs inside WMI's own host process; it has
+                # no file of its own to name.
+                launch = f"{b.get('engine') or 'Script'} script, {int(b.get('script_length') or 0)} characters inline"
+                image = ""
+            self._add(location=r"WMI: root\subscription", entry=str(b.get("name") or kind),
+                      category="WMI", launch=launch, image=image)
+            # The filter says when it runs; kept beside the entry, and part of
+            # what makes a changed subscription read as modified.
+            self.rows[-1]["Description"] = (f"{b.get('filter') or ''}: {b.get('query') or ''}"
+                                            .strip(": ")[:300] or self.rows[-1]["Description"])
+            # **The subscription is the persistence, not the binary it runs.**
+            # Real ones run cmd.exe, powershell.exe or scrcons.exe, which are
+            # Microsoft's, and the scorer's rule clears a high-signal entry
+            # whose company is Microsoft. Autorunsc gives a WMI entry no
+            # company at all, so every new one reads suspicious; in the guest
+            # control (3 Dec) the native row, carrying cmd.exe's company, did
+            # not. No company here either, for the same reading.
+            self.rows[-1]["Company"] = ""
+            self.rows[-1]["Version"] = ""
+        self.categories_read.append("WMI")
+
     def scheduled_tasks(self) -> None:
         """The task store. **Unelevated it cannot be listed at all**, and
         `Path.rglob` reads that as an empty store -- no error, no tasks. So it
@@ -681,7 +789,7 @@ class Enumerator:
     def run(self) -> list[dict[str, str]]:
         for step in (self.logon, self.winlogon, self.appinit, self.image_hijacks, self.known_dlls,
                      self.boot_execute, self.services, self.lsa_providers, self.network_providers,
-                     self.scheduled_tasks):
+                     self.wmi_consumers, self.scheduled_tasks):
             step()
         return self.rows
 

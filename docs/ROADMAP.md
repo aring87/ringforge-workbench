@@ -449,6 +449,21 @@ what the old ones saw.
 - [ ] Replace the tools that cannot be redistributed: ETW instead of
       Procmon, ASEP enumeration instead of Autorunsc, `pktmon` instead of
       Npcap. Sized in HANDOFF's 14 Sep entry.
+      * **Two more belong here (added 3 Dec):** Sysmon and ProcDump are under
+        the same Sysinternals EULA.
+        * **ProcDump:** `MiniDumpWriteDump`, the Windows API it uses
+          itself. Close to a full replacement, and small.
+        * **Sysmon:** only in part. ETW gives process, image-load, network
+          and DNS events. Its injection and tampering signals (events 8 and
+          25) come from its kernel driver, and the ETW equivalent needs a
+          Microsoft-signed protected process. Sysmon stays an optional
+          install, and its absence a stated coverage gap.
+      * **The order agreed 3 Dec:** WMI in the native Autoruns reader, then
+        the default switch with a held-out re-measurement, then ProcDump,
+        `pktmon`, ETW for Procmon, and Sysmon's partial replacement last.
+      * **WMI done, 3 Dec:** proved in the guest with a harmless test
+        subscription, which reads new and suspicious, as it would under
+        Autorunsc.
       * **Started 3 Dec, with Autorunsc**, the smallest piece:
         `dynamic_analysis/asep.py` reads the autostart locations itself and
         writes Autorunsc's CSV, so the diff and the scorer are unchanged. It

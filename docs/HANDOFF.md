@@ -3907,10 +3907,47 @@ from the host keyboard; armed only for the pull, then contained again).
   was moved aside to `current.aside-20261203` before the boot, and left
   there.
 
+**WMI subscriptions read, later on 3 Dec** (step 1 of the order the user
+agreed: WMI, then the default switch with a re-measurement).
+* **Why first:** `"wmi"` is one of the scorer's high-signal persistence
+  categories, and Autorunsc read it. Switching without it would have
+  dropped coverage the model claims to have, even though no corpus run
+  used it.
+* **How:**
+  * every bound permanent consumer in `root\subscription`, with its
+    filter's query, from one PowerShell CIM query (0.1-0.6 s, unelevated);
+  * kept only when the consumer runs something (command-line or script),
+    which is what Autoruns lists. Windows' own SCM Event Log Consumer only
+    writes the event log.
+* **Positive control in the guest**
+  (`guest-results\wmi-control-run1`, `run2`):
+  * a harmless subscription was created by `wmi_control.py`: a filter for a
+    process name that never exists, and a consumer that would run
+    `cmd.exe /c echo`;
+  * then snapshotted with both readers, removed in a `finally`, and
+    snapshotted again.
+  * **Native:** one new WMI entry, with its command and the filter's
+    query; after removal, one removed. **Autorunsc** listed it too.
+* **Run 1 found a scoring difference, fixed.** Autorunsc gives a WMI row no
+  company, so the scorer's rule reads every new one as suspicious. The
+  native row carried `cmd.exe`'s company, Microsoft, which that rule
+  clears, so the control read as *not* suspicious. Real WMI persistence
+  runs exactly such binaries. A WMI row now carries no company, and run 2
+  read 1 new, 1 suspicious.
+* **Seen, not changed:** the same rule clears a *Run key or task* that
+  launches `cmd.exe` or `powershell.exe` with a hostile command line,
+  under both readers, because it judges the binary's company. That is a
+  scorer rule, verdict-moving, and would need measuring first.
+* **Tests:** 28 in `test_asep.py`, 5 of them for WMI. Mutations: 4 of 4
+  caught (every consumer kind listed, the company kept, an unreadable store
+  raising, WMI never read).
+* **Afterwards:** the bench was shut down and restored to
+  `corpus-agent-detonate-59768e3-noselfupdate`, contained.
+
 **Next.**
 1. **The default, on the user's word.** The native reader matches
    Autorunsc on every task, service and driver, which is where all
-   real persistence landed. Switching changes what a persistence baseline
+   real persistence landed, and now reads WMI. Switching changes what a persistence baseline
    sees, so the held-out re-measurement in ROADMAP Step 5 is what tells
    whether a verdict moved.
 2. **Then `pktmon`**, already the capture fallback, and **ETW for Procmon**,

@@ -39,15 +39,16 @@ class FakeRegistry:
         return "20261203-120000"
 
 
-def _enumerator(keys, *, files=(), startup=(), task_root=None):
+def _enumerator(keys, *, files=(), startup=(), task_root=None, wmi=None):
     present = {f.lower() for f in files}
     return asep.Enumerator(
         FakeRegistry(keys),
         exists=lambda p: p.lower() in present,
-        describe=lambda p: {"Description": "", "Company": "Contoso" if "contoso" in p.lower() else "",
-                            "Version": ""},
+        describe=lambda p: {"Description": "", "Company": "Microsoft Corporation" if "\\windows\\" in p.lower()
+                            else "Contoso" if "contoso" in p.lower() else "", "Version": ""},
         startup_folders=list(startup),
-        task_root=task_root or Path(tempfile.gettempdir()) / "no-such-task-store")
+        task_root=task_root or Path(tempfile.gettempdir()) / "no-such-task-store",
+        wmi=wmi or (lambda: []))
 
 
 class TheLaunchStringToItsFile(unittest.TestCase):
@@ -248,6 +249,73 @@ class WhatTheGuestComparisonAdded(unittest.TestCase):
         row = rows[("Scheduled Tasks", "\\NGEN")]
         self.assertEqual(row["Image Path"], r"C:\Windows\System32\mscoree.dll")
         self.assertEqual(row["Launch String"], r"C:\Windows\System32\mscoree.dll /RuntimeWide")
+
+
+SCM = {"class": "NTEventLogEventConsumer", "name": "SCM Event Log Consumer",
+       "filter": "SCM Event Log Filter", "query": "select * from MSFT_SCMEvent"}
+COMMAND = {"class": "CommandLineEventConsumer", "name": "Updater", "filter": "Every boot",
+           "query": "SELECT * FROM __InstanceModificationEvent WITHIN 60 WHERE TargetInstance ISA "
+                    "'Win32_PerfFormattedData_PerfOS_System'",
+           "command": r"C:\Users\a\AppData\Roaming\u\u.exe -silent"}
+INLINE = {"class": "ActiveScriptEventConsumer", "name": "Beacon", "filter": "f", "query": "q",
+          "engine": "VBScript", "script_length": 412}
+
+
+class WmiSubscriptions(unittest.TestCase):
+    """Permanent WMI consumers that run something (3 Dec)."""
+
+    def test_the_consumers_that_run_something_and_not_windows_own(self) -> None:
+        rows = [r for r in _enumerator({}, wmi=lambda: [SCM, COMMAND, INLINE]).run() if r["Category"] == "WMI"]
+        by_entry = {r["Entry"]: r for r in rows}
+        self.assertEqual(sorted(by_entry), ["Beacon", "Updater"])
+        self.assertEqual(by_entry["Updater"]["Image Path"], r"C:\Users\a\AppData\Roaming\u\u.exe")
+        self.assertIn("Win32_PerfFormattedData_PerfOS_System", by_entry["Updater"]["Description"])
+        self.assertEqual(by_entry["Beacon"]["Launch String"], "VBScript script, 412 characters inline")
+        self.assertEqual(by_entry["Beacon"]["Image Path"], "")
+
+    def test_a_store_it_cannot_read_is_named(self) -> None:
+        def denied():
+            raise OSError("the WMI query failed: Access denied")
+
+        e = _enumerator({}, wmi=denied)
+        e.run()
+        self.assertNotIn("WMI", e.categories_read)
+        self.assertIn("Access denied", e.categories_unread["WMI"])
+
+    def test_a_new_subscription_is_new_and_suspicious_through_the_diff(self) -> None:
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, True)
+        asep.snapshot(tmp / "before.csv", enumerator=_enumerator(
+            {("HKLM", asep._RUN_KEYS[0]): {"x": r"C:\Program Files\Contoso\x.exe"}}, wmi=lambda: [SCM]))
+        asep.snapshot(tmp / "after.csv", enumerator=_enumerator(
+            {("HKLM", asep._RUN_KEYS[0]): {"x": r"C:\Program Files\Contoso\x.exe"}}, wmi=lambda: [SCM, INLINE]))
+        diff = diff_autoruns_snapshots(tmp / "before.csv", tmp / "after.csv")
+        self.assertEqual(diff["counts"]["new_entries"], 1)
+        self.assertEqual(diff["counts"]["suspicious_new_entries"], 1)
+        self.assertEqual(diff["new_entries"][0]["category"], "WMI")
+
+    def test_a_subscription_running_a_windows_binary_still_reads_suspicious(self) -> None:
+        # The guest control (3 Dec): a consumer running cmd.exe carried
+        # Microsoft's company, which clears a high-signal entry, so a new
+        # subscription read as not suspicious; Autorunsc gives it no company.
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, True)
+        lolbin = dict(COMMAND, name="Control", command=r"C:\Windows\System32\cmd.exe /c echo control")
+        asep.snapshot(tmp / "before.csv", enumerator=_enumerator(
+            {("HKLM", asep._RUN_KEYS[0]): {"x": r"C:\Program Files\Contoso\x.exe"}}, wmi=lambda: [SCM]))
+        asep.snapshot(tmp / "after.csv", enumerator=_enumerator(
+            {("HKLM", asep._RUN_KEYS[0]): {"x": r"C:\Program Files\Contoso\x.exe"}}, wmi=lambda: [SCM, lolbin]))
+        diff = diff_autoruns_snapshots(tmp / "before.csv", tmp / "after.csv")
+        self.assertEqual(diff["counts"]["suspicious_new_entries"], 1)
+        self.assertEqual(diff["new_entries"][0]["image_path"], r"C:\Windows\System32\cmd.exe")
+        self.assertEqual(diff["new_entries"][0]["company"], "")
+
+    @unittest.skipUnless(sys.platform == "win32", "queries a real WMI repository")
+    def test_this_machines_store_reads(self) -> None:
+        bindings = asep.wmi_bindings()
+        self.assertIsInstance(bindings, list)
+        for b in bindings:
+            self.assertIn("class", b)
 
 
 TASK_COM = """<?xml version="1.0" encoding="UTF-16"?>
