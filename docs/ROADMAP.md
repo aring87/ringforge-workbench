@@ -516,6 +516,14 @@ what the old ones saw.
         run (`dynamic_analysis/etw_session.py`) and converts it into the CSV
         Procmon's export would have written; Procmon stays the default. A
         guest comparison waits for the bench.
+      * **Sysmon's partial replacement, scoped 4 Dec, plan proposed:**
+        across 856 runs its findings came from DNS (156 runs), process
+        tampering (20) and CreateRemoteThread (8). The last two are high
+        and the only source of `credential_access_or_tampering`. Proposed:
+        Sysmon-shaped events from the ETW backend's kernel trace plus three
+        manifest providers, with the injection and tampering rules measured
+        on the host and then beside Sysmon in the guest. HANDOFF, *Pick up
+        here — 4 Dec, Sysmon's partial replacement*.
 - [ ] Re-measure on the step 3 corpus, rules still frozen, and compare.
       * **Running from 3 Dec, 21:52** on the bench's `85fcbf5` baseline,
         Autorunsc shadowing every run: both held-out malware corpora, then
