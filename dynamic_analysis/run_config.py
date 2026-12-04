@@ -171,6 +171,10 @@ def build_config(
         # way, for measuring the switch run by run (never scored).
         "activity_shadow_backend": str(cfg.get("dynamic_activity_shadow_backend") or ""),
         "sysmon_shadow_backend": str(cfg.get("dynamic_sysmon_shadow_backend") or ""),
+        # "" or "pktmon" beside dumpcap, and "" or the other parser on the same
+        # capture: measuring the network switch, never scored.
+        "capture_shadow_backend": str(cfg.get("dynamic_capture_shadow_backend") or ""),
+        "pcap_shadow_parser": str(cfg.get("dynamic_pcap_shadow_parser") or ""),
         "memory_yara_enabled": bool(cfg.get("dynamic_memory_yara_enabled", True)),
         # Blank offsets fall through to the run profile's defaults inside the
         # orchestrator, which parses the text itself.

@@ -9,6 +9,7 @@ a real trace, only when the suite runs elevated.
 from __future__ import annotations
 
 import ctypes
+import json
 import os
 import shutil
 import tempfile
@@ -398,6 +399,54 @@ class ShadowTests(unittest.TestCase):
             orchestrator.run_dynamic_analysis({"sample_path": str(folder / "s.exe"), "case_dir": str(folder),
                                                "sysmon_shadow_backend": "sysmon"})
         self.assertIn("sysmon_shadow_backend", str(caught.exception))
+
+
+class NetworkShadowTests(unittest.TestCase):
+    """pktmon beside dumpcap, and the other parser on the same capture."""
+
+    def capture(self):
+        from dynamic_analysis.tests import test_pcap_native as p
+        frames = [p._eth(p._ipv4("10.0.0.9", "10.0.0.53", 17, p._udp(50000, 53, p._dns_query("shadow.example"))))]
+        return Path(p._write(p._pcapng(frames)))
+
+    def test_the_parser_shadow_reads_the_primary_capture(self):
+        folder = Path(tempfile.mkdtemp())
+        result = orchestrator.measure_network_shadow(self.capture(), "tshark", "native", None, {}, folder)
+        self.assertNotIn("capture", result)
+        parser = result["parser"]
+        self.assertEqual(parser["parser"], "native")
+        self.assertTrue(parser["parsed"])
+        self.assertEqual(parser["dns_queries"], ["shadow.example"])
+        self.assertIn("ioc_counts", parser)
+        saved = json.loads((folder / "network_summary.native.json").read_text(encoding="utf-8"))
+        self.assertIn("iocs", saved, "the swap rescored on the host needs the IOCs the score reads")
+
+    def test_the_capture_shadow_is_read_with_the_primary_parser(self):
+        folder = Path(tempfile.mkdtemp())
+        result = orchestrator.measure_network_shadow(Path("unused.pcapng"), "native", "", self.capture(), {},
+                                                     folder)
+        self.assertEqual(result["capture"]["parser"], "native")
+        self.assertEqual(result["capture"]["dns_queries"], ["shadow.example"])
+        self.assertTrue((folder / "network_summary.pktmon.json").is_file())
+
+    def test_a_missing_capture_is_recorded_not_raised(self):
+        folder = Path(tempfile.mkdtemp())
+        result = orchestrator.measure_network_shadow(folder / "none.pcapng", "tshark", "native",
+                                                     folder / "none.pktmon.pcapng", {}, folder)
+        self.assertIn("no capture file", result["parser"]["error"])
+        self.assertIn("no capture file", result["capture"]["error"])
+
+    def test_the_settings(self):
+        from dynamic_analysis.run_config import build_config
+        config = build_config(Path("s.exe"), Path("c"), {})
+        self.assertEqual((config["capture_shadow_backend"], config["pcap_shadow_parser"]), ("", ""))
+        self.addCleanup(orchestrator._reset_emit_clock)
+        folder = Path(tempfile.mkdtemp())
+        for key, value in (("capture_shadow_backend", "dumpcap"), ("pcap_shadow_parser", "wireshark")):
+            with self.assertRaises(ValueError) as caught:
+                orchestrator.run_dynamic_analysis({"sample_path": str(folder / "s.exe"), "case_dir": str(folder),
+                                                   key: value})
+            self.assertIn(key, str(caught.exception))
 
 
 class SettingTests(unittest.TestCase):

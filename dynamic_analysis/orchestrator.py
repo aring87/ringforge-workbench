@@ -758,6 +758,55 @@ def measure_activity_shadow(etl_path: Path, csv_path: Path, config_path: str | N
     return result
 
 
+#: The only network shadows: pktmon capturing beside dumpcap, and the other
+#: parser reading the primary capture.
+CAPTURE_SHADOWS = ("", "pktmon")
+
+
+def measure_network_shadow(primary_pcap: Path, primary_parser: str, shadow_parser: str,
+                           shadow_pcap: Path | None, fakenet_summary: dict[str, Any], out_dir: Path,
+                           status_cb=None) -> dict[str, Any]:
+    """The network shadows, read the way the run read its capture.
+
+    **Measurement only**, as the ETW shadows are. `shadow_parser` reads the
+    primary capture with the other parser; `shadow_pcap` is pktmon's capture
+    of the same run, read with the primary parser. Each summary gets its IOCs
+    from the same `extract_network_iocs` (with the run's FakeNet log) and is
+    kept whole as `network_summary.<parser or pktmon>.json`, so the host can
+    rescore the run with it swapped in. Nothing here feeds the score.
+    """
+    variants = []
+    if shadow_parser:
+        variants.append(("parser", primary_pcap, shadow_parser, f"network_summary.{shadow_parser}.json"))
+    if shadow_pcap is not None:
+        variants.append(("capture", shadow_pcap, primary_parser, "network_summary.pktmon.json"))
+    result: dict[str, Any] = {}
+    for name, pcap, parser, filename in variants:
+        _emit(status_cb, f"Reading the network {name} shadow ({parser} on {pcap.name})...")
+        try:
+            if not Path(pcap).is_file():
+                result[name] = {"parser": parser, "error": f"no capture file: {Path(pcap).name}"}
+                continue
+            summary = parse_pcap(pcap, parser=parser)
+            summary["iocs"] = extract_network_iocs(summary, fakenet_summary)
+            write_json(out_dir / filename, summary)
+            hosts = sorted({str(r.get("host", "")) for r in summary.get("http_requests", []) or []
+                            if isinstance(r, dict)} - {""})
+            result[name] = {
+                "parser": parser, "pcap": Path(pcap).name, "parsed": summary.get("parsed"),
+                "note": summary.get("note", ""), "counts": summary.get("counts", {}),
+                "ioc_counts": (summary["iocs"] or {}).get("counts", {}),
+                "dns_queries": sorted(set(summary.get("dns_queries", []) or []))[:200],
+                "tls_sni": sorted(set(summary.get("tls_sni", []) or []))[:200],
+                "http_hosts": hosts[:200],
+                "unique_destinations": sorted(set(summary.get("unique_destinations", []) or []))[:200],
+            }
+        except Exception as error:      # a shadow must never cost the run
+            result[name] = {"parser": parser, "error": f"{type(error).__name__}: {error}"}
+            _emit(status_cb, f"Network {name} shadow not read: {error}")
+    return result
+
+
 def measure_sysmon_shadow(kernel_etl: Path, provider_etl: Path | None, *, sample_pid: int | None,
                           sample_name: str, out_dir: Path, status_cb=None) -> dict[str, Any]:
     """The ETW Sysmon shadow, summarised the way the run summarised Sysmon's.
@@ -2756,6 +2805,20 @@ def run_dynamic_analysis(
     pcap_parser = str(config.get("pcap_parser") or DEFAULT_PCAP_PARSER).lower()
     if pcap_parser not in PCAP_PARSERS:
         raise ValueError(f"pcap_parser must be one of {PCAP_PARSERS}, not {pcap_parser!r}")
+    # Measurement only (`measure_network_shadow`): pktmon capturing beside
+    # dumpcap, and the other parser reading the primary capture. A shadow of
+    # the primary itself measures nothing, so it is none.
+    capture_shadow_backend = str(config.get("capture_shadow_backend") or "").lower()
+    if capture_shadow_backend not in CAPTURE_SHADOWS:
+        raise ValueError(f"capture_shadow_backend must be one of {CAPTURE_SHADOWS}, "
+                         f"not {capture_shadow_backend!r}")
+    pcap_shadow_parser = str(config.get("pcap_shadow_parser") or "").lower()
+    if pcap_shadow_parser and pcap_shadow_parser not in PCAP_PARSERS:
+        raise ValueError(f"pcap_shadow_parser must be one of {PCAP_PARSERS}, not {pcap_shadow_parser!r}")
+    if pcap_shadow_parser == pcap_parser:
+        pcap_shadow_parser = ""
+    shadow_capture: PacketCapture | None = None
+    network_shadow_result: dict[str, Any] = {}
     network_interface = config.get("network_interface") or ""
     capture_filter = config.get("capture_filter") or ""
     pcap_file = paths["network"] / "capture.pcapng"
@@ -3166,6 +3229,18 @@ def run_dynamic_analysis(
                         f"Packet capture running on {pcap_start_result.get('interface', 'default interface')} "
                         f"via {pcap_start_result.get('backend', '?')}.",
                     )
+                    if capture_shadow_backend == "pktmon":
+                        if pcap_start_result.get("backend") == "pktmon":
+                            network_shadow_result["capture_start"] = {
+                                "started": False, "note": "the capture itself is pktmon; a machine runs one"}
+                        else:
+                            shadow_capture = PacketCapture(output_path=paths["network"] / "capture.pktmon.pcapng",
+                                                           backend="pktmon")
+                            network_shadow_result["capture_start"] = shadow_capture.start()
+                            if not network_shadow_result["capture_start"].get("started"):
+                                _emit(status_cb, "Packet capture shadow (pktmon) did not start: "
+                                                 f"{network_shadow_result['capture_start'].get('error', '')}")
+                                shadow_capture = None
                 else:
                     _emit(
                         status_cb,
@@ -3424,6 +3499,16 @@ def run_dynamic_analysis(
             except Exception as error:
                 pcap_stop_result = {"stopped": False, "error": str(error)}
                 _emit(status_cb, f"Packet capture stop warning: {error}")
+
+        # The pktmon shadow too, unconditionally: pktmon is a machine-wide
+        # session, and one left running would refuse the next run's.
+        if shadow_capture is not None:
+            _emit(status_cb, "Stopping the packet capture shadow (pktmon)...")
+            try:
+                network_shadow_result["capture_stop"] = shadow_capture.stop()
+            except Exception as error:
+                network_shadow_result["capture_stop"] = {"stopped": False, "error": str(error)}
+                _emit(status_cb, f"Packet capture shadow stop warning: {error}")
 
         if fakenet_session is not None:
             _emit(status_cb, "Stopping simulated internet...")
@@ -4036,6 +4121,15 @@ def run_dynamic_analysis(
             except Exception as error:
                 _emit(status_cb, f"Network IOC extraction warning: {error}")
 
+            # Measurement only, after the primary's IOCs, with the same FakeNet log.
+            shadow_stop = network_shadow_result.get("capture_stop") or {}
+            shadow_pcap = Path(shadow_stop["pcap_path"]) if shadow_stop.get("pcap_exists") else None
+            if (pcap_shadow_parser and pcap_stop_result.get("pcap_exists")) or shadow_pcap is not None:
+                network_shadow_result.update(measure_network_shadow(
+                    pcap_file, pcap_parser,
+                    pcap_shadow_parser if pcap_stop_result.get("pcap_exists") else "",
+                    shadow_pcap, fakenet_summary, paths["network"], status_cb))
+
             # Scanned last: it is the slowest step in teardown, and it depends
             # on the dumps having been written and closed.
             # Crash dumps join the scan. A hollowed process that lives four
@@ -4394,6 +4488,9 @@ def run_dynamic_analysis(
         # host's run-by-run comparison; {} when no shadow ran. Never scored.
         "activity_shadow": activity_shadow_result,
         "sysmon_shadow": sysmon_shadow_result,
+        # pktmon beside dumpcap, and the other parser on the primary capture:
+        # the start, stop and a compact reading of each. Never scored.
+        "network_shadow": network_shadow_result,
         "sysmon_preflight": sysmon_preflight,
         "sysmon_collection": sysmon_status_result,
         "sysmon_summary": sysmon_summary,

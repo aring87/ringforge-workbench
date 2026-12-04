@@ -534,12 +534,14 @@ what the old ones saw.
         the kernel trace and writes `sysmon_events.json` from them; Sysmon
         stays the default. A guest comparison beside Sysmon waits for the
         bench.
-      * **The guest comparisons prepared, 4 Dec:** ETW shadows beside
-        Procmon and Sysmon, recorded in every run and never scored, as the
-        Autoruns shadow was. `compare_backend_shadows.py` rescores each run
-        with either shadow swapped in. Next: the guest with both shadows set,
-        and a sweep of both held-out corpora when the bench is free. HANDOFF,
-        *Pick up here — 4 Dec, the guest comparisons prepared*.
+      * **The guest comparisons prepared, 4 Dec:** shadows recorded in
+        every run and never scored, as the Autoruns shadow was: ETW beside
+        Procmon and Sysmon, pktmon beside dumpcap, and the native reader on
+        the same capture. `compare_backend_shadows.py` rescores each run
+        with any shadow swapped in. ProcDump is the one not shadowed yet.
+        Next: the guest with the shadows set, and a sweep of both held-out
+        corpora when the bench is free. HANDOFF, *Pick up here — 4 Dec, the
+        guest comparisons prepared*.
 - [ ] Re-measure on the step 3 corpus, rules still frozen, and compare.
       * **Running from 3 Dec, 21:52** on the bench's `85fcbf5` baseline,
         Autorunsc shadowing every run: both held-out malware corpora, then
