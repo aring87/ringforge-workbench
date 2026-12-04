@@ -45,7 +45,7 @@ zip alone.
 |---|---|---|
 | Procmon | Sysinternals EULA | Redistribution prohibited. **Optional** with `"dynamic_activity_backend": "etw"`: Windows records a kernel trace, and the workbench turns it into Procmon's rows |
 | Autorunsc | Sysinternals EULA | Redistribution prohibited. **Optional**: the workbench reads the autostart locations itself |
-| Sysmon | Sysinternals EULA | Redistribution prohibited |
+| Sysmon | Sysinternals EULA | Redistribution prohibited. **Optional, in part,** with `"dynamic_sysmon_backend": "etw"`: the workbench writes Sysmon's events from Windows' own traces |
 | ProcDump | Sysinternals EULA | Redistribution prohibited. **Optional** with `"dynamic_memory_dump_backend": "native"`: the workbench writes the same dump itself |
 | Wireshark / Npcap | Npcap is proprietary | Redistributing it needs a paid OEM licence. **Optional** with `"dynamic_capture_backend": "pktmon"` and `"dynamic_pcap_parser": "native"`: Windows captures, and the workbench reads the capture itself |
 | FakeNet-NG | see upstream | Not redistributed pending a licence check |
@@ -131,6 +131,17 @@ for row, file creates 13,239 of 13,241. The trace also sees about 2% more file
 opens: those made by file-system filters such as antivirus, which Procmon
 never sees. Procmon stays the default until the two have been compared in the
 analysis guest. Either way it needs the workbench elevated.
+
+**Sysmon can be skipped too, by choice for now, in part.** With
+`"dynamic_sysmon_backend": "etw"`, the run records the same kernel trace plus
+three Windows providers (DNS-Client, Kernel-Audit-API-Calls, WMI-Activity)
+and writes the events Sysmon would have logged from them
+(`dynamic_analysis/etw_sysmon.py`). That covers what Sysmon actually gave the
+findings across 856 runs: DNS queries, remote threads, and process images
+replaced (hollowing). It does not cover named pipes, which mattered in 3
+runs, or registry value data, which nothing scores. Process access is kept
+for LSASS only. Sysmon stays the default until the two have been compared in
+the analysis guest. It needs the workbench elevated.
 
 ---
 

@@ -1467,8 +1467,12 @@ class DynamicAnalysisWindow(tk.Toplevel):
             from dynamic_analysis.memory_dump import memory_dump_status
             from dynamic_analysis.memory_yara import memory_yara_status
 
-            self._sysmon_preflight = sysmon_status()
             saved = getattr(self.app, "cfg", None) or {}
+            if (saved.get("dynamic_sysmon_backend") or "sysmon") == "etw":
+                from dynamic_analysis.etw_session import kernel_trace_status
+                self._sysmon_preflight = kernel_trace_status()
+            else:
+                self._sysmon_preflight = sysmon_status()
             self._pcap_preflight = capture_status(
                 backend=saved.get("dynamic_capture_backend") or "auto",
                 parser=saved.get("dynamic_pcap_parser") or "tshark")
@@ -1748,6 +1752,8 @@ class DynamicAnalysisWindow(tk.Toplevel):
                 (getattr(self.app, "cfg", None) or {}).get("dynamic_pcap_parser") or "tshark"),
             "dynamic_activity_backend": str(
                 (getattr(self.app, "cfg", None) or {}).get("dynamic_activity_backend") or "procmon"),
+            "dynamic_sysmon_backend": str(
+                (getattr(self.app, "cfg", None) or {}).get("dynamic_sysmon_backend") or "sysmon"),
         }
 
     def _save_cfg(self):

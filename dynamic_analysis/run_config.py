@@ -163,6 +163,10 @@ def build_config(
         # trace turned into Procmon's CSV (`dynamic_analysis.etw_activity`),
         # which needs nothing installed.
         "activity_backend": str(cfg.get("dynamic_activity_backend") or "procmon"),
+        # "sysmon" (the default until a guest comparison) or "etw": Sysmon's
+        # events from the kernel trace and three Windows providers
+        # (`dynamic_analysis.etw_sysmon`), which needs nothing installed.
+        "sysmon_backend": str(cfg.get("dynamic_sysmon_backend") or "sysmon"),
         "memory_yara_enabled": bool(cfg.get("dynamic_memory_yara_enabled", True)),
         # Blank offsets fall through to the run profile's defaults inside the
         # orchestrator, which parses the text itself.

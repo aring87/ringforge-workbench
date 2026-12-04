@@ -99,12 +99,16 @@ from dynamic_analysis.procmon_runner import (
     start_procmon_capture,
     terminate_procmon_capture,
 )
-from dynamic_analysis import etw_activity
+from dynamic_analysis import etw_activity, etw_sysmon
 from dynamic_analysis.etw_session import (
     ACTIVITY_BACKENDS,
     DEFAULT_ACTIVITY_BACKEND,
+    DEFAULT_SYSMON_BACKEND,
+    SYSMON_BACKENDS,
     EtwSessionError,
     KernelTrace,
+    ProviderTrace,
+    kernel_trace_status,
 )
 from dynamic_analysis.procmon_parser import (
     find_interesting_events,
@@ -663,42 +667,83 @@ def _sum_numeric_values(data: dict[str, Any]) -> int:
     return total
 
 
+def _sentence(text: str) -> str:
+    return text[:1].upper() + text[1:]
+
+
+def recorders_for(procmon_enabled: bool, activity_backend: str, sysmon_enabled: bool,
+                  sysmon_backend: str) -> dict[str, bool]:
+    """Which recorders a run starts, from its two switches and two backends.
+
+    The kernel trace serves either ETW backend and is recorded once. Procmon
+    runs only as the activity backend -- decided here, by the backend, and
+    never by whether a kernel trace exists, because the Sysmon backend can
+    start one beside Procmon, and a Procmon left unstopped and unexported
+    would cost the run its activity.
+    """
+    return {
+        "procmon": procmon_enabled and activity_backend == "procmon",
+        "kernel_trace": ((procmon_enabled and activity_backend == "etw")
+                         or (sysmon_enabled and sysmon_backend == "etw")),
+        "provider_trace": sysmon_enabled and sysmon_backend == "etw",
+        "sysmon": sysmon_enabled and sysmon_backend == "sysmon",
+    }
+
+
 def start_kernel_trace(etl_path: Path, result: dict[str, Any], status_cb=None,
                        trace_factory=KernelTrace) -> KernelTrace | None:
-    """Start the ETW activity backend's kernel trace; None if it would not.
+    """Start an ETW trace -- the kernel trace, or with `trace_factory=
+    ProviderTrace` the Sysmon stand-in's providers; None if it would not.
 
     The same rule as Procmon's start: a recorder that will not start is a
     coverage gap, not a dead run. `result["start"]` says what happened.
     """
-    _emit(status_cb, "Starting the kernel trace (ETW activity backend)...")
+    trace = None
     try:
         trace = trace_factory(etl_path)
+        _emit(status_cb, f"Starting {trace.what} (ETW)...")
         result["start"] = trace.start()
     except (EtwSessionError, OSError) as error:
+        what = trace.what if trace is not None else "the trace"
         result["start"] = {"started": False, "error": str(error)}
-        _emit(status_cb, f"The kernel trace did not start, continuing without it: {error}")
+        _emit(status_cb, f"{_sentence(what)} did not start, continuing without it: {error}")
         return None
     if result["start"].get("stale_session_stopped"):
-        _emit(status_cb, "Stopped a kernel trace an earlier run left running.")
+        _emit(status_cb, f"Stopped {trace.what} an earlier run left running.")
     return trace
 
 
 def stop_kernel_trace(trace: KernelTrace, result: dict[str, Any], status_cb=None) -> None:
-    """Stop it, whatever else went wrong: a kernel session outlives this
-    process, so one not stopped here goes on writing until the guest reboots.
-    Called from the run's teardown."""
+    """Stop it, whatever else went wrong: a session outlives this process, so
+    one not stopped here goes on writing until the guest reboots. Called from
+    the run's teardown, for the kernel trace and the provider trace alike."""
     if not trace.running:
         return
-    _emit(status_cb, "Stopping the kernel trace...")
+    _emit(status_cb, f"Stopping {trace.what}...")
     try:
         result["stop"] = trace.stop()
     except Exception as error:
         result["stop"] = {"stopped": False, "error": str(error)}
-        _emit(status_cb, f"Kernel trace stop warning: {error}")
+        _emit(status_cb, f"{_sentence(trace.what)} stop warning: {error}")
         return
     lost = int(result["stop"].get("events_lost") or 0)
     if lost:
-        _emit(status_cb, f"The kernel trace lost {lost} event(s).")
+        _emit(status_cb, f"{_sentence(trace.what)} lost {lost} event(s).")
+
+
+def convert_sysmon_traces(kernel_etl: Path, provider_etl: Path | None, result: dict[str, Any],
+                          status_cb=None) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """The ETW Sysmon backend's events, and a collection status shaped like
+    `sysmon_collector.collect`'s. Raises as `collect` can; the caller's
+    handler turns that into a failed collection, not a dead run."""
+    _emit(status_cb, "Converting the traces into Sysmon's events...")
+    events, stats = etw_sysmon.convert(kernel_etl, provider_etl)
+    result["conversion"] = stats
+    status = {"success": True, "error": "", "backend": "etw", "conversion": stats}
+    if provider_etl is None:
+        status["diagnosis"] = ("The provider trace did not run, so DNS queries, LSASS opens and WMI "
+                               "bindings were not seen; the kernel trace's events are all there is.")
+    return events, status
 
 
 def convert_kernel_trace(etl_path: Path, csv_path: Path, config_path: str | None, result: dict[str, Any],
@@ -2575,6 +2620,17 @@ def run_dynamic_analysis(
     # --- Tier 1 telemetry: Sysmon, packet capture, simulated internet -------
     sysmon_enabled = bool(config.get("sysmon_enabled", True))
     sysmon_path = config.get("sysmon_path") or ""
+    # "sysmon" (default) or "etw": Sysmon's events from the kernel trace and a
+    # provider trace (`etw_sysmon`), into the same `sysmon_events.json`, so the
+    # summary, the lineage and the score read them unchanged. Checked before
+    # anything starts, as the activity backend is.
+    sysmon_backend = str(config.get("sysmon_backend") or DEFAULT_SYSMON_BACKEND).lower()
+    if sysmon_backend not in SYSMON_BACKENDS:
+        raise ValueError(f"sysmon_backend must be one of {SYSMON_BACKENDS}, not {sysmon_backend!r}")
+    provider_trace: ProviderTrace | None = None
+    etw_sysmon_result: dict[str, Any] = {}
+    provider_etl = paths["sysmon"] / "providers.etl"
+    recorders = recorders_for(procmon_enabled, activity_backend, sysmon_enabled, sysmon_backend)
     sysmon_evtx = paths["sysmon"] / "sysmon_events.evtx"
     sysmon_events_json = paths["sysmon"] / "sysmon_events.json"
     sysmon_summary_json = paths["sysmon"] / "sysmon_summary.json"
@@ -2690,9 +2746,12 @@ def run_dynamic_analysis(
     module_integrity_json = paths["memory"] / "module_integrity.json"
 
     # Preflight so the report records exactly which telemetry was possible.
-    sysmon_preflight = sysmon_status(sysmon_path) if sysmon_enabled else {
-        "available": False, "note": "Sysmon collection disabled for this run."
-    }
+    if not sysmon_enabled:
+        sysmon_preflight = {"available": False, "note": "Sysmon collection disabled for this run."}
+    elif sysmon_backend == "etw":
+        sysmon_preflight = {**kernel_trace_status(), "backend": "etw"}
+    else:
+        sysmon_preflight = sysmon_status(sysmon_path)
     pcap_preflight = capture_status(dumpcap_path, backend=capture_backend,
                                     parser=pcap_parser) if pcap_enabled else {
         "available": False, "note": "Packet capture disabled for this run."
@@ -3010,7 +3069,21 @@ def run_dynamic_analysis(
 
         _raise_if_cancelled(cancel_event)
 
-        if sysmon_enabled:
+        # Once, for whichever of the activity and Sysmon backends reads it.
+        if recorders["kernel_trace"]:
+            kernel_trace = start_kernel_trace(activity_etl, etw_activity_result, status_cb)
+
+        if recorders["provider_trace"]:
+            if kernel_trace is not None:
+                provider_trace = start_kernel_trace(provider_etl, etw_sysmon_result, status_cb,
+                                                    trace_factory=ProviderTrace)
+                # The window still opens: the PowerShell and crash-evidence
+                # queries are bounded by it, whoever records Sysmon's events.
+                sysmon_since = sysmon_mark_start()
+                _emit(status_cb, f"Sysmon's events from ETW: window opened at {sysmon_since}.")
+            else:
+                _emit(status_cb, "Sysmon's events from ETW unavailable: the kernel trace did not start.")
+        elif sysmon_enabled:
             if sysmon_preflight.get("available"):
                 sysmon_since = sysmon_mark_start()
                 _emit(status_cb, f"Sysmon collection window opened at {sysmon_since}.")
@@ -3022,9 +3095,8 @@ def run_dynamic_analysis(
         if procmon_enabled and activity_backend == "etw":
             if not procmon_filter.get("captures_registry_reads"):
                 _emit(status_cb, f"Procmon filter: {procmon_filter.get('note', '')}")
-            kernel_trace = start_kernel_trace(activity_etl, etw_activity_result, status_cb)
             procmon_started = kernel_trace is not None
-        elif procmon_enabled:
+        elif recorders["procmon"]:
             _emit(status_cb, "Starting Procmon capture...")
             # Said out loud at launch rather than only in the summary. A filter
             # that cannot see the thing a run was set up to look for is worth
@@ -3214,9 +3286,14 @@ def run_dynamic_analysis(
                 memory_summary = summarize_memory_dumps(memory_dump_result)
                 _emit(status_cb, f"Memory dump stop warning: {error}")
 
+        # Both traces, whatever else went wrong; then Procmon if it was the
+        # activity backend. Decided by the backend, not by whether a kernel
+        # trace exists: the Sysmon backend may have started one beside Procmon.
+        if provider_trace is not None:
+            stop_kernel_trace(provider_trace, etw_sysmon_result, status_cb)
         if kernel_trace is not None:
             stop_kernel_trace(kernel_trace, etw_activity_result, status_cb)
-        elif procmon_enabled and procmon_started:
+        if recorders["procmon"] and procmon_started:
             _emit(status_cb, "Stopping Procmon capture...")
             try:
                 terminate_procmon_capture(procmon_path)
@@ -3326,10 +3403,16 @@ def run_dynamic_analysis(
         if sysmon_enabled and sysmon_since:
             _emit(status_cb, "Collecting Sysmon telemetry...")
             try:
-                sysmon_events, sysmon_summary, sysmon_status_result = collect_sysmon(
-                    since_utc=sysmon_since,
-                    evtx_path=sysmon_evtx,
-                )
+                if sysmon_backend == "etw":
+                    # The traces were stopped above, in this same teardown.
+                    sysmon_events, sysmon_status_result = convert_sysmon_traces(
+                        activity_etl, provider_etl if provider_trace is not None else None,
+                        etw_sysmon_result, status_cb)
+                else:
+                    sysmon_events, sysmon_summary, sysmon_status_result = collect_sysmon(
+                        since_utc=sysmon_since,
+                        evtx_path=sysmon_evtx,
+                    )
 
                 # The summary `collect` returns carries no attribution: lineage
                 # comes from the ProcessCreate records inside the very stream it
@@ -3554,11 +3637,11 @@ def run_dynamic_analysis(
             # parsed into zero events -- "Procmon ran and saw nothing" is
             # precisely the false-clean this project exists to prevent.
             procmon_exported = False
-            if procmon_enabled and procmon_started and kernel_trace is not None:
+            if procmon_enabled and procmon_started and activity_backend == "etw":
                 procmon_exported = convert_kernel_trace(
                     activity_etl, procmon_csv, procmon_config_path or None, etw_activity_result, status_cb)
                 procmon_started = procmon_exported
-            elif procmon_enabled and procmon_started:
+            elif recorders["procmon"] and procmon_started:
                 _emit(status_cb, "Exporting Procmon CSV...")
                 try:
                     export_procmon_csv(
@@ -4174,6 +4257,11 @@ def run_dynamic_analysis(
         "services_after_snapshot_status": services_after_status,
         "services_snapshot_status": services_status,
         "sysmon_enabled": sysmon_enabled,
+        # "sysmon" or "etw", and with "etw" the provider trace's start and
+        # stop and the conversion's counts (the kernel trace's are under
+        # `etw_activity`, which records it for either backend).
+        "sysmon_backend": sysmon_backend,
+        "etw_sysmon": etw_sysmon_result,
         "sysmon_preflight": sysmon_preflight,
         "sysmon_collection": sysmon_status_result,
         "sysmon_summary": sysmon_summary,

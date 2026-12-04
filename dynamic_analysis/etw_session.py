@@ -31,6 +31,11 @@ from typing import Any, Optional, Protocol
 ACTIVITY_BACKENDS = ("procmon", "etw")
 #: Procmon until a guest comparison, and then only on the user's word.
 DEFAULT_ACTIVITY_BACKEND = "procmon"
+#: Who records the events the pipeline reads as Sysmon's: Sysmon, or the
+#: kernel trace and `ProviderTrace` turned into Sysmon's events by
+#: `etw_sysmon`. Sysmon until a guest comparison, likewise.
+SYSMON_BACKENDS = ("sysmon", "etw")
+DEFAULT_SYSMON_BACKEND = "sysmon"
 
 SESSION_NAME = "RingForge Kernel Trace"
 

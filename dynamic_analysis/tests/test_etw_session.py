@@ -235,6 +235,74 @@ class RunTests(unittest.TestCase):
         self.assertIn("activity_backend", str(caught.exception))
 
 
+class SysmonBackendTests(unittest.TestCase):
+    """`dynamic_sysmon_backend`: who records the events read as Sysmon's."""
+
+    def test_which_recorders_run_for_every_setting(self):
+        expected = {
+            # (procmon on, activity, sysmon on, sysmon backend): procmon, kernel, provider, sysmon
+            (True, "procmon", True, "sysmon"): (True, False, False, True),
+            (True, "etw", True, "sysmon"): (False, True, False, True),
+            # The case the teardown once got wrong: a kernel trace for Sysmon
+            # beside Procmon, which must still be stopped and exported.
+            (True, "procmon", True, "etw"): (True, True, True, False),
+            (True, "etw", True, "etw"): (False, True, True, False),
+            (False, "etw", True, "sysmon"): (False, False, False, True),
+            (False, "procmon", True, "etw"): (False, True, True, False),
+            (True, "etw", False, "etw"): (False, True, False, False),
+            (False, "etw", False, "etw"): (False, False, False, False),
+        }
+        for (procmon, activity, sysmon, backend), wanted in expected.items():
+            got = orchestrator.recorders_for(procmon, activity, sysmon, backend)
+            self.assertEqual((got["procmon"], got["kernel_trace"], got["provider_trace"], got["sysmon"]), wanted,
+                             (procmon, activity, sysmon, backend))
+
+    def test_the_provider_trace_starts_and_stops_by_its_own_name(self):
+        lines, result = [], {}
+        factory = lambda path: es.ProviderTrace(path, api=FakeApi())
+        trace = orchestrator.start_kernel_trace(Path(tempfile.mkdtemp()) / "providers.etl", result, lines.append,
+                                                factory)
+        self.assertIn("Starting the provider trace (ETW)...", lines)
+        self.assertEqual(set(result["start"]["providers"].values()), {"enabled"})
+        orchestrator.stop_kernel_trace(trace, result, lines.append)
+        self.assertIn("Stopping the provider trace...", lines)
+
+    def test_a_provider_trace_that_will_not_start_says_which(self):
+        lines, result = [], {}
+        factory = lambda path: es.ProviderTrace(path, api=FakeApi(starts=(es.ERROR_ACCESS_DENIED,)))
+        self.assertIsNone(orchestrator.start_kernel_trace(Path(tempfile.mkdtemp()) / "p.etl", result,
+                                                          lines.append, factory))
+        self.assertTrue(any(line.startswith("The provider trace did not start") for line in lines))
+
+    def test_the_conversion_is_shaped_like_sysmons_collection(self):
+        result = {}
+        events = [{"event_id": 1, "data": {"ProcessId": "5"}}]
+        with mock.patch.object(orchestrator.etw_sysmon, "convert", return_value=(events, {"events": {"x": 1}})) as c:
+            got, status = orchestrator.convert_sysmon_traces(Path("k.etl"), Path("p.etl"), result)
+        c.assert_called_once_with(Path("k.etl"), Path("p.etl"))
+        self.assertEqual(got, events)
+        self.assertEqual((status["success"], status["backend"]), (True, "etw"))
+        self.assertNotIn("diagnosis", status)
+        self.assertEqual(result["conversion"], {"events": {"x": 1}})
+        with mock.patch.object(orchestrator.etw_sysmon, "convert", return_value=([], {})):
+            _, status = orchestrator.convert_sysmon_traces(Path("k.etl"), None, {})
+        self.assertIn("provider trace did not run", status["diagnosis"])
+
+    def test_run_config_defaults_to_sysmon_and_takes_etw(self):
+        from dynamic_analysis.run_config import build_config
+        self.assertEqual(build_config(Path("s.exe"), Path("c"), {})["sysmon_backend"], "sysmon")
+        chosen = build_config(Path("s.exe"), Path("c"), {"dynamic_sysmon_backend": "etw"})
+        self.assertEqual(chosen["sysmon_backend"], "etw")
+
+    def test_an_unknown_sysmon_backend_is_refused_before_anything_starts(self):
+        self.addCleanup(orchestrator._reset_emit_clock)
+        folder = Path(tempfile.mkdtemp())
+        with self.assertRaises(ValueError) as caught:
+            orchestrator.run_dynamic_analysis({"sample_path": str(folder / "s.exe"), "case_dir": str(folder),
+                                               "sysmon_backend": "etv"})
+        self.assertIn("sysmon_backend", str(caught.exception))
+
+
 class SettingTests(unittest.TestCase):
     def test_run_config_defaults_to_procmon_and_takes_etw(self):
         from dynamic_analysis.run_config import build_config
@@ -302,6 +370,40 @@ class RealSessionTests(unittest.TestCase):
         self.assertTrue(any(row["Operation"] == "RegSetValue"
                             and row["Path"].lower() == r"hkcu\software\ringforgeetwsessiontest\payload"
                             for row in mine), [r["Path"] for r in mine if r["Operation"].startswith("Reg")][:20])
+
+    @unittest.skipUnless(_elevated(), "needs Administrator, as the run does")
+    def test_elevated_both_traces_read_back_as_sysmons_events(self):
+        import socket
+        import subprocess
+        import sys
+        from dynamic_analysis import etw_sysmon
+
+        folder = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, folder, True)
+        tag = uuid.uuid4().hex[:8]
+        kernel = es.KernelTrace(folder / "kernel.etl", name="RingForge test kernel " + tag)
+        providers = es.ProviderTrace(folder / "providers.etl", name="RingForge test providers " + tag)
+        kernel.start()
+        try:
+            providers.start()
+            try:
+                child = subprocess.run([sys.executable, "-c", "pass"], capture_output=True)
+                self.assertEqual(child.returncode, 0)
+                try:
+                    socket.getaddrinfo("localhost-ringforge-" + tag + ".invalid", 80)
+                except socket.gaierror:
+                    pass
+            finally:
+                providers.stop()
+        finally:
+            kernel.stop()
+        events, stats = etw_sysmon.convert(folder / "kernel.etl", folder / "providers.etl")
+        me = str(os.getpid())
+        creates = [e for e in events if e["event_id"] == 1 and e["data"]["ParentProcessId"] == me]
+        self.assertTrue(creates, stats)
+        self.assertTrue(creates[0]["data"]["Image"].lower().endswith("python.exe"))
+        queries = [e for e in events if e["event_id"] == 22 and e["data"]["ProcessId"] == me]
+        self.assertTrue(any(tag in q["data"]["QueryName"] for q in queries), [q["data"] for q in queries])
 
 
 if __name__ == "__main__":
