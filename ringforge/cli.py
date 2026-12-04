@@ -297,7 +297,20 @@ def build_parser() -> argparse.ArgumentParser:
     export.add_argument("--pretty", action="store_true", help="indent the JSON")
     export.set_defaults(func=cmd_export)
 
+    # Plumbing, not a command for people: a frozen build's native memory
+    # dumper runs as `ringforge.exe dump-process PID OUT`, because the
+    # frozen GUI has no `python -m`. See `dynamic_analysis.process_dump`.
+    dump = sub.add_parser("dump-process", help=argparse.SUPPRESS)
+    dump.add_argument("pid", type=int)
+    dump.add_argument("out")
+    dump.set_defaults(func=cmd_dump_process)
+
     return parser
+
+
+def cmd_dump_process(args: argparse.Namespace) -> int:
+    from dynamic_analysis.process_dump import main as dump_main
+    return dump_main([str(args.pid), args.out])
 
 
 def _force_utf8_streams() -> None:

@@ -13,11 +13,15 @@ so the session runs a watcher thread alongside the detonation, learns the
 sample's PID from the orchestrator once it launches, and dumps at fixed offsets
 into the observation window.
 
-Dumping is done with Sysinternals ProcDump rather than MiniDumpWriteDump
-through ctypes. The deciding reason is WOW64: a 64-bit Python dumping a 32-bit
-target through the raw API produces a truncated dump that looks valid and scans
-badly, and a silently bad dump is worse than no dump. ProcDump handles the
-bitness mismatch itself.
+Dumping was done only with Sysinternals ProcDump, rather than
+MiniDumpWriteDump through ctypes, on the belief that a 64-bit Python dumping a
+32-bit target through the raw API produces a truncated dump that looks valid
+and scans badly. **Measured 3 Dec, it does not:** the dump lists the 32-bit
+modules beside the WOW64 layer, which is what the carver and the integrity
+check read. So `backend="native"` (`dynamic_analysis.process_dump`) writes
+the same `-ma` dump itself, as a child process exactly as ProcDump ran, for
+ROADMAP Step 5: ProcDump cannot ship. ProcDump stays the default until the two
+have been compared in the guest. See `process_dump`'s docstring.
 
 Nothing here raises into the run. Every entry point degrades to a status dict
 so a missing ProcDump, a denied OpenProcess, or a process that exited early
@@ -118,9 +122,24 @@ TRIGGER_SUFFIXES = {
     "parent-at-spawn": "_atspawn",
 }
 
-#: Per-process ProcDump timeout. Full dumps of a large working set are slow on
-#: a VM's virtual disk, but a hang here would hold up the whole run teardown.
+#: Per-process dumper timeout, ProcDump's or the native child's. Full dumps of
+#: a large working set are slow on a VM's virtual disk, but a hang here would
+#: hold up the whole run teardown.
 _DUMP_TIMEOUT_SECONDS = 300
+
+#: Who writes the dump. "procdump" is Sysinternals ProcDump `-ma`; "native" is
+#: `dynamic_analysis.process_dump`, the same API with the same flags, which
+#: needs nothing installed. ProcDump stays the default until the two have been
+#: compared in the guest (ROADMAP Step 5).
+MEMORY_DUMP_BACKENDS = ("procdump", "native")
+DEFAULT_MEMORY_DUMP_BACKEND = "procdump"
+
+
+def _backend(value: object) -> str:
+    backend = str(value or DEFAULT_MEMORY_DUMP_BACKEND).lower()
+    if backend not in MEMORY_DUMP_BACKENDS:
+        raise ValueError(f"memory dump backend must be one of {MEMORY_DUMP_BACKENDS}, not {backend!r}")
+    return backend
 
 
 #: `OpenProcess` access for suspend/resume, and nothing else. Deliberately not
@@ -231,6 +250,21 @@ def _decode_tool_output(raw: bytes) -> str:
     return raw.decode("utf-8", errors="replace")
 
 
+def _last_json_line(text: str) -> dict[str, Any]:
+    """The native dumper's one-line JSON result, or {} when there is none."""
+    import json
+
+    for line in reversed((text or "").splitlines()):
+        line = line.strip()
+        if line.startswith("{"):
+            try:
+                value = json.loads(line)
+            except ValueError:
+                return {}
+            return value if isinstance(value, dict) else {}
+    return {}
+
+
 class MemoryDumpError(Exception):
     pass
 
@@ -269,12 +303,45 @@ def find_procdump(configured: str | Path | None = None) -> Optional[Path]:
     return None
 
 
-def memory_dump_status(configured: str | Path | None = None) -> dict[str, Any]:
+def memory_dump_status(configured: str | Path | None = None,
+                       backend: str = DEFAULT_MEMORY_DUMP_BACKEND) -> dict[str, Any]:
     """Preflight summary describing whether process memory can be dumped."""
-    procdump = find_procdump(configured)
+    backend = _backend(backend)
     elevated = is_elevated()
     have_psutil = psutil is not None
+    tree_note = (
+        ""
+        if have_psutil
+        else "psutil is not installed; only the launched process will be dumped, "
+             "not the children it spawns."
+    )
 
+    if backend == "native":
+        from dynamic_analysis.process_dump import native_dump_status
+        native = native_dump_status()
+        available = bool(native.get("available")) and elevated
+        if not native.get("available"):
+            note = native.get("note") or "The native dumper is unavailable here."
+        elif not elevated:
+            note = (
+                "The native dumper needs the workbench to run as Administrator: "
+                "opening another process for a full memory dump requires debug "
+                "privilege. Relaunch the workbench elevated."
+            )
+        else:
+            note = ("Process memory will be dumped by the workbench itself "
+                    "(MiniDumpWriteDump, as ProcDump -ma); ProcDump is not needed.")
+        return {
+            "available": bool(available),
+            "backend": backend,
+            "procdump_path": "",
+            "elevated": bool(elevated),
+            "psutil_available": have_psutil,
+            "note": note,
+            "tree_note": tree_note,
+        }
+
+    procdump = find_procdump(configured)
     available = procdump is not None and elevated
 
     if procdump is None:
@@ -294,16 +361,12 @@ def memory_dump_status(configured: str | Path | None = None) -> dict[str, Any]:
 
     return {
         "available": bool(available),
+        "backend": backend,
         "procdump_path": str(procdump) if procdump else "",
         "elevated": bool(elevated),
         "psutil_available": have_psutil,
         "note": note,
-        "tree_note": (
-            ""
-            if have_psutil
-            else "psutil is not installed; only the launched process will be dumped, "
-                 "not the children it spawns."
-        ),
+        "tree_note": tree_note,
     }
 
 
@@ -336,9 +399,11 @@ class MemoryDumpSession:
         max_total_mb: int = DEFAULT_MAX_TOTAL_MB,
         spawn_redump_seconds: int = DEFAULT_SPAWN_REDUMP_SECONDS,
         status_cb: StatusCallback = None,
+        backend: str = DEFAULT_MEMORY_DUMP_BACKEND,
     ):
         self.output_dir = Path(output_dir)
         self.procdump_path = procdump_path
+        self.backend = _backend(backend)
         self.dump_offsets = sorted(set(int(o) for o in (dump_offsets or [25]) if int(o) >= 0))
         #: 0 disables the second dump entirely; the spawn dump is unaffected.
         self.spawn_redump_seconds = max(0, int(spawn_redump_seconds))
@@ -400,17 +465,27 @@ class MemoryDumpSession:
 
     def start(self) -> dict[str, Any]:
         """Start the watcher thread. Call before the sample is launched."""
-        self.procdump = find_procdump(self.procdump_path)
-        if self.procdump is None:
-            self.error = "procdump not found"
-            return {"started": False, "error": self.error, "procdump_path": ""}
+        if self.backend == "native":
+            from dynamic_analysis.process_dump import native_dump_status
+            native = native_dump_status()
+            if not native.get("available"):
+                self.error = native.get("note") or "the native dumper is unavailable"
+                return {"started": False, "error": self.error, "procdump_path": "",
+                        "backend": self.backend}
+        else:
+            self.procdump = find_procdump(self.procdump_path)
+            if self.procdump is None:
+                self.error = "procdump not found"
+                return {"started": False, "error": self.error, "procdump_path": "",
+                        "backend": self.backend}
 
         if not is_elevated():
             self.error = "not running as Administrator"
             return {
                 "started": False,
                 "error": self.error,
-                "procdump_path": str(self.procdump),
+                "procdump_path": str(self.procdump) if self.procdump else "",
+                "backend": self.backend,
             }
 
         self.output_dir.mkdir(parents=True, exist_ok=True)
@@ -438,7 +513,8 @@ class MemoryDumpSession:
         return {
             "started": True,
             "error": "",
-            "procdump_path": str(self.procdump),
+            "procdump_path": str(self.procdump) if self.procdump else "",
+            "backend": self.backend,
             "dump_offsets": list(self.dump_offsets),
             "spawn_redump_seconds": self.spawn_redump_seconds,
         }
@@ -556,6 +632,7 @@ class MemoryDumpSession:
             "started": self.started,
             "error": self.error,
             "procdump_path": str(self.procdump) if self.procdump else "",
+            "backend": self.backend,
             "root_pid": self._root_pid,
             "descendants_alive_at_end": alive,
             "root_alive_at_end": self._pid_alive(self._root_pid),
@@ -1413,7 +1490,14 @@ class MemoryDumpSession:
             "returncode": None,
             "duration_seconds": 0,
             "error": "",
+            "backend": self.backend,
         }
+        tool = "the native dumper" if self.backend == "native" else "procdump"
+        if self.backend == "native":
+            from dynamic_analysis.process_dump import dump_command
+            command = dump_command(pid, out_path)
+        else:
+            command = [str(self.procdump), "-accepteula", "-ma", str(pid), str(out_path)]
 
         started = time.monotonic()
 
@@ -1427,7 +1511,7 @@ class MemoryDumpSession:
             # Bytes, not text: ProcDump emits UTF-16 and the locale codec
             # mangles it. Decoded explicitly below.
             result = subprocess.run(
-                [str(self.procdump), "-accepteula", "-ma", str(pid), str(out_path)],
+                command,
                 capture_output=True,
                 timeout=_DUMP_TIMEOUT_SECONDS, creationflags=no_window(),
             )
@@ -1436,7 +1520,7 @@ class MemoryDumpSession:
             stderr_text = _decode_tool_output(result.stderr or b"")
             record["stderr"] = stderr_text.strip()[:2000]
         except subprocess.TimeoutExpired:
-            record["error"] = f"procdump timed out after {_DUMP_TIMEOUT_SECONDS} seconds"
+            record["error"] = f"{tool} timed out after {_DUMP_TIMEOUT_SECONDS} seconds"
             record["duration_seconds"] = int(time.monotonic() - started)
             return record
         except Exception as error:
@@ -1448,6 +1532,17 @@ class MemoryDumpSession:
                 self._resume(pid)
 
         record["duration_seconds"] = int(time.monotonic() - started)
+
+        if self.backend == "native":
+            # The child prints one JSON line. Its error is the reason worth
+            # keeping (`OpenProcess failed: win32 error 5 ...`), and whether the
+            # target was WOW64 is recorded beside the dump it describes.
+            native = _last_json_line(stdout_text)
+            if native:
+                record["wow64"] = native.get("wow64")
+                record["debug_privilege"] = native.get("debug_privilege")
+                if native.get("error"):
+                    stdout_text = str(native["error"])
 
         # ProcDump's exit code is not a reliable success signal -- it reports the
         # number of dumps written on some versions -- so the artifact decides.
@@ -1465,7 +1560,7 @@ class MemoryDumpSession:
             detail = " ".join((record.get("stderr") or stdout_text).split())
             record["error"] = (
                 detail[-500:]
-                or f"procdump wrote no dump file (rc={result.returncode})"
+                or f"{tool} wrote no dump file (rc={result.returncode})"
             )
 
         return record
@@ -1795,6 +1890,8 @@ NAME_MATCH_PROTECTED = frozenset({
     "procdump.exe", "procdump64.exe", "fakenet.exe", "dumpcap.exe", "sysmon.exe",
     "sysmon64.exe", "autorunsc.exe", "autorunsc64.exe", "vboxservice.exe",
     "vboxtray.exe",
+    # The frozen build itself, whose `dump-process` is the native dumper.
+    "ringforge.exe", "ringforge-gui.exe",
 })
 
 

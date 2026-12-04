@@ -1470,7 +1470,12 @@ class DynamicAnalysisWindow(tk.Toplevel):
             self._sysmon_preflight = sysmon_status()
             self._pcap_preflight = capture_status()
             self._fakenet_preflight = fakenet_status(self.fakenet_path_var.get().strip() or None)
-            self._memory_preflight = memory_dump_status()
+            # From the saved settings, not `_current_settings()`: that reads
+            # every field, and one half-typed number would void this whole
+            # block. There is no field for the backend yet.
+            self._memory_preflight = memory_dump_status(
+                backend=(getattr(self.app, "cfg", None) or {}).get("dynamic_memory_dump_backend")
+                or "procdump")
             self._memory_yara_preflight = memory_yara_status()
             self._isolation = network_isolation_status()
         except Exception as error:
@@ -1732,6 +1737,8 @@ class DynamicAnalysisWindow(tk.Toplevel):
                 (getattr(self.app, "cfg", None) or {}).get("dynamic_autoruns_backend") or "native"),
             "dynamic_autoruns_shadow_backend": str(
                 (getattr(self.app, "cfg", None) or {}).get("dynamic_autoruns_shadow_backend") or ""),
+            "dynamic_memory_dump_backend": str(
+                (getattr(self.app, "cfg", None) or {}).get("dynamic_memory_dump_backend") or "procdump"),
         }
 
     def _save_cfg(self):

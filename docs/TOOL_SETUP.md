@@ -46,7 +46,7 @@ zip alone.
 | Procmon | Sysinternals EULA | Redistribution prohibited |
 | Autorunsc | Sysinternals EULA | Redistribution prohibited. **Optional**: the workbench reads the autostart locations itself |
 | Sysmon | Sysinternals EULA | Redistribution prohibited |
-| ProcDump | Sysinternals EULA | Redistribution prohibited |
+| ProcDump | Sysinternals EULA | Redistribution prohibited. **Optional** with `"dynamic_memory_dump_backend": "native"`: the workbench writes the same dump itself |
 | Wireshark / Npcap | Npcap is proprietary | Redistributing it needs a paid OEM licence |
 | FakeNet-NG | see upstream | Not redistributed pending a licence check |
 | YARA rule sets | mixed, some non-commercial | You choose what you trust; the workbench ships only its own rules |
@@ -109,6 +109,16 @@ a second. To use Autorunsc instead, place it as below and set
 `"dynamic_autoruns_backend": "autorunsc"` in `config.json`;
 `"dynamic_autoruns_shadow_backend": "autorunsc"` runs it beside the native
 reader and records both, for comparing them.
+
+**ProcDump can be skipped too, by choice for now.** With
+`"dynamic_memory_dump_backend": "native"` in `config.json`, the workbench
+writes process memory dumps itself (`dynamic_analysis/process_dump.py`),
+through the same Windows API and with the same flags as ProcDump `-ma`.
+Side by side with ProcDump, on the same suspended processes (32-bit and
+64-bit), the dumps held the same modules and the same memory, identical byte
+for byte apart from the kernel's shared clock page. ProcDump stays the default
+until the two have been compared in the analysis guest. Either way the dumper
+needs the workbench elevated.
 
 ---
 

@@ -269,6 +269,11 @@ ANALYZER_TOOL_PROCESS_NAMES = {
     "autoruns64.exe",
     "python.exe",
     "pythonw.exe",
+    # A frozen build's native memory dumper, `ringforge.exe dump-process`
+    # (`dynamic_analysis.process_dump`). It runs during the observation
+    # window, as procdump64.exe did. A sample named ringforge.exe is still
+    # reported: `_is_analyzer_activity` checks the sample's name first.
+    "ringforge.exe",
     # Tier-1 and tier-2 telemetry tools. FakeNet in particular is not passive:
     # it shells out on startup, and those children were being counted as the
     # sample's own LOLBin activity.

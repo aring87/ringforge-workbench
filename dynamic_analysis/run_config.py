@@ -151,6 +151,9 @@ def build_config(
         "fakenet_config_path": str(cfg.get("dynamic_fakenet_config_path", "")),
 
         "memory_dump_enabled": bool(cfg.get("dynamic_memory_dump_enabled", True)),
+        # "procdump" (the default until the guest comparison) or "native":
+        # `dynamic_analysis.process_dump`, which needs nothing installed.
+        "memory_dump_backend": str(cfg.get("dynamic_memory_dump_backend") or "procdump"),
         "memory_yara_enabled": bool(cfg.get("dynamic_memory_yara_enabled", True)),
         # Blank offsets fall through to the run profile's defaults inside the
         # orchestrator, which parses the text itself.

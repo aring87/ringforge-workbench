@@ -479,6 +479,15 @@ what the old ones saw.
         Autorunsc stays an option (`dynamic_autoruns_backend`), and a
         shadow (`dynamic_autoruns_shadow_backend`) records its diff beside
         the native one in each run, for measuring the switch.
+      * **ProcDump next, started 3 Dec while the re-measurement runs:**
+        `dynamic_analysis/process_dump.py` writes the `-ma` dump itself,
+        through `MiniDumpWriteDump`, as a child process like ProcDump.
+        Side by side with ProcDump on the same suspended benign processes,
+        32- and 64-bit, here: the same modules and the same memory, byte for
+        byte apart from the kernel's shared clock page. Selected by
+        `dynamic_memory_dump_backend`; ProcDump stays the default until a
+        guest comparison, which waits for the bench. HANDOFF, *Pick up here
+        — 3 Dec late, ProcDump*.
 - [ ] Re-measure on the step 3 corpus, rules still frozen, and compare.
       * **Running from 3 Dec, 21:52** on the bench's `85fcbf5` baseline,
         Autorunsc shadowing every run: both held-out malware corpora, then

@@ -55,6 +55,8 @@ from dynamic_analysis.memory_dump import (
     DEFAULT_MAX_TOTAL_MB,
     DEFAULT_MAX_WORKING_SET_MB,
     DEFAULT_SPAWN_REDUMP_SECONDS,
+    DEFAULT_MEMORY_DUMP_BACKEND,
+    MEMORY_DUMP_BACKENDS,
     MemoryDumpSession,
     memory_dump_status,
     successful_dumps,
@@ -2505,6 +2507,11 @@ def run_dynamic_analysis(
     # --- Tier 2 telemetry: process memory dumps -----------------------------
     memory_dump_enabled = bool(config.get("memory_dump_enabled", True))
     procdump_path = config.get("procdump_path") or ""
+    # "procdump" (default) or "native": see `memory_dump.MEMORY_DUMP_BACKENDS`.
+    memory_dump_backend = str(config.get("memory_dump_backend") or DEFAULT_MEMORY_DUMP_BACKEND).lower()
+    if memory_dump_backend not in MEMORY_DUMP_BACKENDS:
+        raise ValueError(f"memory_dump_backend must be one of {MEMORY_DUMP_BACKENDS}, "
+                         f"not {memory_dump_backend!r}")
     memory_dumps_json = paths["memory"] / "memory_dumps.json"
 
     # Offsets are seconds after the sample launches.
@@ -2594,7 +2601,7 @@ def run_dynamic_analysis(
     fakenet_preflight = fakenet_status(fakenet_path) if fakenet_enabled else {
         "available": False, "note": "Simulated internet disabled for this run."
     }
-    memory_preflight = memory_dump_status(procdump_path) if memory_dump_enabled else {
+    memory_preflight = memory_dump_status(procdump_path, backend=memory_dump_backend) if memory_dump_enabled else {
         "available": False, "note": "Process memory dumps disabled for this run."
     }
     memory_yara_preflight = (
@@ -2967,6 +2974,7 @@ def run_dynamic_analysis(
                     max_total_mb=memory_max_total_mb,
                     spawn_redump_seconds=memory_spawn_redump_seconds,
                     status_cb=status_cb,
+                    backend=memory_dump_backend,
                 )
                 memory_start_result = memory_session.start()
                 if not memory_start_result.get("started"):
@@ -4067,6 +4075,7 @@ def run_dynamic_analysis(
         "fakenet_summary": fakenet_summary,
         # --- Tier 2 telemetry ------------------------------------------------
         "memory_dump_enabled": memory_dump_enabled,
+        "memory_dump_backend": memory_dump_backend,
         "memory_dump_offsets": list(memory_dump_offsets),
         # The delay a `spawn-redump` row was taken at, and the one that a
         # "exited before its +Ns re-dump" skip was measured against. A run that
