@@ -247,14 +247,17 @@ class PathTranslator:
     trace is decoded on the machine that recorded it, as the workbench does.
     """
 
-    def __init__(self, devices: Optional[dict[str, str]] = None, user_sid: str = "", control_set: int = 1):
+    def __init__(self, devices: Optional[dict[str, str]] = None, user_sid: str = "", control_set: int = 1,
+                 classes_root: bool = True):
         # Longest first, so \Device\HarddiskVolume10 is not taken for volume 1.
         self.devices = sorted((devices or {}).items(), key=lambda item: -len(item[0]))
         self.user_sid = user_sid
         self.control_set = int(control_set or 1)
-        roots = [(r"\REGISTRY\MACHINE\SOFTWARE\Classes", "HKCR"),
-                 (fr"\REGISTRY\MACHINE\SYSTEM\ControlSet{self.control_set:03d}", r"HKLM\SYSTEM\CurrentControlSet"),
-                 (r"\REGISTRY\MACHINE", "HKLM")]
+        # Procmon writes HKCR and HKCU; Sysmon writes HKLM and HKU\<SID> for
+        # both (`etw_sysmon` passes no SID and classes_root=False).
+        roots = [(r"\REGISTRY\MACHINE\SOFTWARE\Classes", "HKCR")] if classes_root else []
+        roots += [(fr"\REGISTRY\MACHINE\SYSTEM\ControlSet{self.control_set:03d}", r"HKLM\SYSTEM\CurrentControlSet"),
+                  (r"\REGISTRY\MACHINE", "HKLM")]
         if user_sid:
             roots += [(fr"\REGISTRY\USER\{user_sid}_Classes", r"HKCU\Software\Classes"),
                       (fr"\REGISTRY\USER\{user_sid}", "HKCU")]
@@ -705,6 +708,9 @@ class Converter:
                 "Path": path,
                 "Result": row.result,
                 "Detail": detail,
+                # Not a Procmon column (the CSV writes only those): the event's
+                # own time, for `etw_sysmon` to line rows up with other traces.
+                "_filetime": row.timestamp,
             })
         return out
 

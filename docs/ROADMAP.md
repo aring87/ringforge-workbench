@@ -524,6 +524,12 @@ what the old ones saw.
         manifest providers, with the injection and tampering rules measured
         on the host and then beside Sysmon in the guest. HANDOFF, *Pick up
         here — 4 Dec, Sysmon's partial replacement*.
+      * **Converter built and checked on a host run, 4 Dec:**
+        `dynamic_analysis/etw_sysmon.py`. On a harmless elevated workload it
+        found every action with its exact fields, including the remote
+        thread and the hollowed child, and across the whole PC the high
+        events were the workload's alone. Not wired into the run yet; a
+        guest comparison beside Sysmon waits for the bench.
 - [ ] Re-measure on the step 3 corpus, rules still frozen, and compare.
       * **Running from 3 Dec, 21:52** on the bench's `85fcbf5` baseline,
         Autorunsc shadowing every run: both held-out malware corpora, then
