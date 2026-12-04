@@ -24,10 +24,15 @@ from dynamic_analysis import orchestrator
 class FakeApi:
     """StartTraceW and ControlTraceW, scripted."""
 
-    def __init__(self, starts=(0,), stops=(0,), events_lost=0):
+    def __init__(self, starts=(0,), stops=(0,), events_lost=0, enables=None):
         self.starts, self.stops = list(starts), list(stops)
         self.events_lost = events_lost
+        self.enables = dict(enables or {})
         self.calls = []
+
+    def enable_provider(self, handle, provider, level, any_keyword):
+        self.calls.append(("enable", handle, provider, level, any_keyword))
+        return self.enables.get(provider, 0)
 
     def start_trace(self, name, buffer):
         props = es.EVENT_TRACE_PROPERTIES.from_buffer(buffer)
@@ -114,6 +119,45 @@ class SessionTests(unittest.TestCase):
         self.assertFalse(es.kernel_trace_status(admin=False)["available"])
         self.assertIn("Administrator", es.kernel_trace_status(admin=False)["note"])
         self.assertTrue(es.kernel_trace_status(admin=True)["available"])
+
+
+class ProviderTraceTests(unittest.TestCase):
+    """The Sysmon stand-in's second session: manifest providers, not the kernel."""
+
+    def setUp(self):
+        self.etl = Path(tempfile.mkdtemp()) / "sysmon" / "providers.etl"
+
+    def test_a_plain_session_with_each_provider_enabled(self):
+        api = FakeApi()
+        started = es.ProviderTrace(self.etl, api=api).start()
+        start = api.calls[0]
+        self.assertEqual(start[1], es.PROVIDER_SESSION_NAME)
+        self.assertEqual(start[2], es.EVENT_TRACE_FILE_MODE_SEQUENTIAL)            # no system-logger bit
+        self.assertEqual(start[3], 0)                                               # no kernel flags
+        enabled = [call for call in api.calls if call[0] == "enable"]
+        self.assertEqual({call[2] for call in enabled}, {guid for guid, _ in es.SYSMON_PROVIDERS.values()})
+        audit = next(call for call in enabled if call[2] == es.SYSMON_PROVIDERS[
+            "Microsoft-Windows-Kernel-Audit-API-Calls"][0])
+        self.assertEqual((audit[3], audit[4]), (es.TRACE_LEVEL_VERBOSE, 0))
+        self.assertEqual(set(started["providers"].values()), {"enabled"})
+
+    def test_a_provider_that_will_not_enable_costs_only_itself(self):
+        dns = es.SYSMON_PROVIDERS["Microsoft-Windows-DNS-Client"][0]
+        started = es.ProviderTrace(self.etl, api=FakeApi(enables={dns: es.ERROR_ACCESS_DENIED})).start()
+        self.assertIn("access denied", started["providers"]["Microsoft-Windows-DNS-Client"])
+        self.assertEqual(started["providers"]["Microsoft-Windows-WMI-Activity"], "enabled")
+
+    def test_no_provider_at_all_stops_the_session_and_says_so(self):
+        api = FakeApi(enables={guid: es.ERROR_ACCESS_DENIED for guid, _ in es.SYSMON_PROVIDERS.values()})
+        trace = es.ProviderTrace(self.etl, api=api)
+        with self.assertRaises(es.EtwSessionError) as caught:
+            trace.start()
+        self.assertIn("no provider", str(caught.exception))
+        self.assertFalse(trace.running)
+        self.assertEqual(api.calls[-1][0], "stop")
+
+    def test_kernel_registry_is_left_out_for_its_empty_data(self):
+        self.assertNotIn("Microsoft-Windows-Kernel-Registry", es.SYSMON_PROVIDERS)
 
 
 class RunTests(unittest.TestCase):

@@ -106,9 +106,10 @@ class EVENT_TRACE_PROPERTIES(ctypes.Structure):
                 ("LoggerNameOffset", ctypes.c_uint32)]
 
 
-def properties(etl: Optional[Path] = None, flags: int = 0) -> ctypes.Array:
+def properties(etl: Optional[Path] = None, flags: int = 0, system_logger: bool = True) -> ctypes.Array:
     """The properties block StartTrace and ControlTrace both take, with room
-    after it for the session's and the file's names."""
+    after it for the session's and the file's names. `system_logger` makes it
+    a private kernel session; without it, a session for manifest providers."""
     size = ctypes.sizeof(EVENT_TRACE_PROPERTIES) + 2 * NAME_CHARS * ctypes.sizeof(ctypes.c_wchar)
     buffer = (ctypes.c_ubyte * size)()
     props = EVENT_TRACE_PROPERTIES.from_buffer(buffer)
@@ -119,7 +120,7 @@ def properties(etl: Optional[Path] = None, flags: int = 0) -> ctypes.Array:
     props.BufferSize = 1024                                         # KB
     props.MinimumBuffers = 64
     props.MaximumBuffers = 512
-    props.LogFileMode = EVENT_TRACE_FILE_MODE_SEQUENTIAL | EVENT_TRACE_SYSTEM_LOGGER_MODE
+    props.LogFileMode = EVENT_TRACE_FILE_MODE_SEQUENTIAL | (EVENT_TRACE_SYSTEM_LOGGER_MODE if system_logger else 0)
     props.EnableFlags = flags
     props.LoggerNameOffset = ctypes.sizeof(EVENT_TRACE_PROPERTIES)
     props.LogFileNameOffset = ctypes.sizeof(EVENT_TRACE_PROPERTIES) + NAME_CHARS * ctypes.sizeof(ctypes.c_wchar)
@@ -139,6 +140,11 @@ def properties(etl: Optional[Path] = None, flags: int = 0) -> ctypes.Array:
 class Api(Protocol):
     def start_trace(self, name: str, buffer: ctypes.Array) -> tuple[int, int]: ...
     def control_trace(self, handle: int, name: Optional[str], buffer: ctypes.Array, code: int) -> int: ...
+    def enable_provider(self, handle: int, provider: str, level: int, any_keyword: int) -> int: ...
+
+
+EVENT_CONTROL_CODE_ENABLE_PROVIDER = 1
+TRACE_LEVEL_VERBOSE = 5
 
 
 class Win32:
@@ -148,7 +154,16 @@ class Win32:
         advapi.StartTraceW.restype = ctypes.c_uint32
         advapi.ControlTraceW.argtypes = [ctypes.c_uint64, ctypes.c_wchar_p, ctypes.c_void_p, ctypes.c_uint32]
         advapi.ControlTraceW.restype = ctypes.c_uint32
+        advapi.EnableTraceEx2.argtypes = [ctypes.c_uint64, ctypes.c_void_p, ctypes.c_uint32, ctypes.c_ubyte,
+                                          ctypes.c_uint64, ctypes.c_uint64, ctypes.c_uint32, ctypes.c_void_p]
+        advapi.EnableTraceEx2.restype = ctypes.c_uint32
         self._advapi = advapi
+
+    def enable_provider(self, handle, provider, level, any_keyword):
+        guid = GUID()
+        ctypes.memmove(ctypes.byref(guid), uuid.UUID(provider).bytes_le, 16)
+        return self._advapi.EnableTraceEx2(handle, ctypes.byref(guid), EVENT_CONTROL_CODE_ENABLE_PROVIDER, level,
+                                           any_keyword, 0, 0, None)
 
     def start_trace(self, name, buffer):
         handle = ctypes.c_uint64(0)
@@ -178,20 +193,31 @@ class KernelTrace:
             self._api = Win32()
         return self._api
 
+    what = "the kernel trace"
+    system_logger = True
+
+    def _properties(self) -> ctypes.Array:
+        return properties(self.etl_path, self.flags, self.system_logger)
+
     def start(self) -> dict[str, Any]:
         api = self._calls()
         self.etl_path.parent.mkdir(parents=True, exist_ok=True)
-        status, handle = api.start_trace(self.name, properties(self.etl_path, self.flags))
+        status, handle = api.start_trace(self.name, self._properties())
         stale = None
         if status == ERROR_ALREADY_EXISTS:
             # A run that died before its teardown left its session writing.
             stale = self._stop_by_name()
-            status, handle = api.start_trace(self.name, properties(self.etl_path, self.flags))
+            status, handle = api.start_trace(self.name, self._properties())
         if status != 0:
-            raise EtwSessionError(f"the kernel trace did not start: {describe(status)}")
+            raise EtwSessionError(f"{self.what} did not start: {describe(status)}")
         self.handle, self.running = handle, True
-        return {"started": True, "session": self.name, "etl": str(self.etl_path), "flags": hex(self.flags),
-                "stale_session_stopped": stale}
+        result = {"started": True, "session": self.name, "etl": str(self.etl_path), "flags": hex(self.flags),
+                  "stale_session_stopped": stale}
+        result.update(self._after_start())
+        return result
+
+    def _after_start(self) -> dict[str, Any]:
+        return {}
 
     def _stop_by_name(self) -> dict[str, Any]:
         buffer = properties()
@@ -211,9 +237,57 @@ class KernelTrace:
         self.running = False
         result = _stop_result(status, buffer)
         if status != 0:
-            raise EtwSessionError(f"the kernel trace did not stop cleanly: {describe(status)}")
+            raise EtwSessionError(f"{self.what} did not stop cleanly: {describe(status)}")
         result["etl_bytes"] = self.etl_path.stat().st_size if self.etl_path.exists() else 0
         return result
+
+
+#: The manifest providers that stand in for Sysmon's events the kernel trace
+#: does not carry, each with the keyword that selects only what is read.
+#: Layouts read from the installed manifests on 4 Dec (TDH).
+#: * DNS-Client: 3006/3008 in the asking process, 3020 from the cache service
+#:   with `ClientPID` -- Sysmon's event 22.
+#: * Kernel-Audit-API-Calls: 5 OpenProcess (`TargetProcessId`,
+#:   `DesiredAccess`) -- Sysmon's 10, which the bench's config never
+#:   collected; 4 SetContextThread, a hollowing step; 7/8 driver loads. Its
+#:   events carry no keyword, so all are enabled.
+#: * WMI-Activity: 5860 a temporary subscription, 5861 a permanent consumer
+#:   binding -- Sysmon's 19 to 21.
+#: Not Kernel-Registry, though its SetValueKey declares the value data Sysmon's
+#: 13 carries: in 174 of them recorded on 4 Dec, `CapturedDataSize` and
+#: `KeyName` were empty every time. Only the deferred-stage diagnostics read
+#: that data, nothing scored.
+SYSMON_PROVIDERS = {
+    "Microsoft-Windows-DNS-Client": ("1c95126e-7eea-49a9-a3fe-a378b03ddb4d", 0x8000000000000000),
+    "Microsoft-Windows-Kernel-Audit-API-Calls": ("e02a841c-75a3-4fa7-afc8-ae09cf9b7f23", 0),
+    "Microsoft-Windows-WMI-Activity": ("1418ef04-b0b4-4623-bf7e-d74ab47bbdaa", 0x4000000000000000),
+}
+PROVIDER_SESSION_NAME = "RingForge Provider Trace"
+
+
+class ProviderTrace(KernelTrace):
+    """A session of manifest providers, to `etl_path`: the Sysmon stand-in's
+    second half. Started, stopped and replaced like the kernel trace; each
+    provider is enabled after the start, and one that will not enable is
+    recorded rather than fatal, so a Windows without one loses only that."""
+
+    what = "the provider trace"
+    system_logger = False
+
+    def __init__(self, etl_path: str | Path, name: str = PROVIDER_SESSION_NAME,
+                 providers: Optional[dict[str, tuple[str, int]]] = None, api: Optional[Api] = None):
+        super().__init__(etl_path, name=name, flags=0, api=api)
+        self.providers = dict(SYSMON_PROVIDERS if providers is None else providers)
+
+    def _after_start(self) -> dict[str, Any]:
+        enabled = {}
+        for name, (guid, keyword) in self.providers.items():
+            status = self._calls().enable_provider(self.handle, guid, TRACE_LEVEL_VERBOSE, keyword)
+            enabled[name] = "enabled" if status == 0 else describe(status)
+        if not any(value == "enabled" for value in enabled.values()):
+            self.stop()
+            raise EtwSessionError(f"no provider could be enabled: {enabled}")
+        return {"providers": enabled}
 
 
 def _stop_result(status: int, buffer: ctypes.Array) -> dict[str, Any]:

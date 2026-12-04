@@ -3810,10 +3810,36 @@ step (move `G:\VMs` off the USB drive) is now also a correctness step.
 
 ### Pick up here — 4 Dec, Sysmon's partial replacement: scoped, and a plan proposed
 
-**State.** Started on the user's word ("Yes, scope Sysmon"), last in the
-order agreed for Step 5. Nothing built; the plan below waits for the user's
-agreement. The re-measurement is untouched (first batch at 32 of 101 at
-10:23 on 4 Dec).
+**State.** Scoped on the user's word ("Yes, scope Sysmon"); the plan below
+was agreed ("Agree, start"). The re-measurement is untouched (first batch at
+32 of 101 at 10:23 on 4 Dec).
+
+**Built so far** (4 Dec).
+* **`etw_session.ProviderTrace`, the second session** (normal, not kernel).
+  It enables `SYSMON_PROVIDERS`: DNS-Client, Kernel-Audit-API-Calls and
+  WMI-Activity, each with only the keyword it needs. A provider that will
+  not enable costs only itself.
+  * **Kernel-Registry is left out, measured.** Its SetValueKey declares the
+    value data, but in all 174 recorded on 4 Dec `CapturedDataSize` and
+    `KeyName` were empty. So event 13's `Details` cannot come from ETW as
+    recorded. Only the deferred-stage diagnostics read them.
+* **The rules' baselines, on the ETW side-by-side's 18 s of a busy PC**
+  (`rule_baselines.py`):
+  * the remote-thread rule hit 4 times, all threads made in the System
+    process by Procmon and logman loading a driver or a session; with
+    System left out, 0;
+  * the image-replaced rule hit 0.
+  * Whether they catch the real thing waits for the host run.
+* **The host run, ready:** `sysmon_etw_side_by_side.ps1`, which runs
+  `record_and_run.py` elevated.
+  * Both sessions are recorded with the package's own recorders and stopped
+    whatever happens.
+  * `sysmon_workload.py` does the everyday half: 12 actions, dry-run
+    unelevated, all succeeded and all cleaned up.
+  * `sysmon_workload_inject.py` does the injection-shaped half from a
+    throwaway copy of `python.exe` in a temp folder, so antivirus can only
+    take the copy. `-SkipInjection` leaves it out.
+  * Unelevated, the run stops cleanly at the kernel trace's access denied.
 
 **What Sysmon gives the pipeline.**
 * **The interface:** `sysmon_collector` reads the channel through `wevtutil`
