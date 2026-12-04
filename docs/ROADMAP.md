@@ -501,11 +501,17 @@ what the old ones saw.
         Dec, last: pktmon*.
       * **ETW for Procmon, the plan agreed 4 Dec:** across 816 runs the
         findings used nine Procmon operations. A kernel trace is recorded to
-        ETL during the run and decoded afterwards into Procmon's rows. The
-        ETL reader is built and tested. Next, one elevated side-by-side run
-        by the user (kernel trace, manifest providers and Procmon on a
-        scripted workload). HANDOFF, *Pick up here — 4 Dec, ETW for
-        Procmon*.
+        ETL during the run and decoded afterwards into Procmon's rows.
+      * **Converted and matched against Procmon, 4 Dec:**
+        `dynamic_analysis/etw_activity.py` writes Procmon's CSV from the
+        kernel trace of one elevated side-by-side run. Process creates,
+        image loads, registry writes and renames match row for row, and
+        CreateFile 13,239 of 13,241. All 19 workload actions are found. The
+        pipeline's interesting events are equal but for file_create, 266
+        against 255: opens by file-system filters that Procmon never sees.
+        Not wired into the run yet; a guest comparison waits for the bench.
+        HANDOFF, *Pick up here — 4 Dec, ETW for Procmon: the side-by-side
+        run*.
 - [ ] Re-measure on the step 3 corpus, rules still frozen, and compare.
       * **Running from 3 Dec, 21:52** on the bench's `85fcbf5` baseline,
         Autorunsc shadowing every run: both held-out malware corpora, then
