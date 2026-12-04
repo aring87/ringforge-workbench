@@ -194,7 +194,9 @@ class WhatOnlyWarns(unittest.TestCase):
         root = _bench()
         (root / "tools" / "autorunsc64.exe").unlink()
 
-        result = _run(root)
+        # Only when a run uses it: the native reader is the default (3 Dec).
+        self.assertEqual(_run(root).warnings, [])
+        result = _run(root, autoruns_backends=("native", "autorunsc"))
 
         self.assertFalse(result.blocked)
         self.assertIn("Autorunsc was not found", result.warnings[0])
@@ -222,7 +224,8 @@ class WhatOnlyWarns(unittest.TestCase):
         root = _bench()
         (root / "tools" / "autorunsc64.exe").unlink()
 
-        result = _run(root, admin=False)
+        # With Autorunsc the configured reader, so its absence warns too.
+        result = _run(root, admin=False, autoruns_backends=("autorunsc",))
 
         self.assertFalse(result.blocked)
         self.assertEqual(2, len(result.warnings))

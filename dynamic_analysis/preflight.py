@@ -213,6 +213,7 @@ def run_preflight(
     project_root: str | Path = ".",
     describe=describe_procmon_filter,
     admin: bool | None = None,
+    autoruns_backends: Sequence[str] = ("native",),
 ) -> Preflight:
     """Every gate on a dynamic run, as data.
 
@@ -250,7 +251,9 @@ def run_preflight(
         # dialog that has to be read.
         result.warnings.extend(_procmon_config_warnings(procmon_config, describe))
 
-    if find_autorunsc(project_root) is None:
+    # Only when a run will use it (3 Dec): the native reader is the default
+    # and needs nothing installed.
+    if "autorunsc" in autoruns_backends and find_autorunsc(project_root) is None:
         tools = Path(project_root) / "tools"
         result.warnings.append(
             "Autorunsc was not found in the local tools folder. "

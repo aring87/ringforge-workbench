@@ -132,10 +132,11 @@ def build_config(
             or root / "tools" / "Procmon64.exe"),
         "procmon_config_path": _procmon_config(cfg),
 
-        # "autorunsc" (the default) or "native": `dynamic_analysis.asep`, which
-        # needs nothing installed. Step 5; the default changes only once the
-        # two have been compared in the guest.
-        "autoruns_backend": str(cfg.get("dynamic_autoruns_backend") or "autorunsc"),
+        # "native" (the default since 3 Dec: `dynamic_analysis.asep`, which
+        # needs nothing installed) or "autorunsc". The shadow, off unless set,
+        # takes the other backend's snapshots too, for measuring the switch.
+        "autoruns_backend": str(cfg.get("dynamic_autoruns_backend") or "native"),
+        "autoruns_shadow_backend": str(cfg.get("dynamic_autoruns_shadow_backend") or ""),
 
         "sysmon_enabled": bool(cfg.get("dynamic_sysmon_enabled", True)),
         "pcap_enabled": bool(cfg.get("dynamic_pcap_enabled", True)),

@@ -1726,10 +1726,12 @@ class DynamicAnalysisWindow(tk.Toplevel):
             "dynamic_memory_dump_max_processes": int(self.dump_max_processes_var.get()),
             "dynamic_memory_dump_spawn_redump_seconds": int(self.dump_redump_var.get()),
             "dynamic_memory_yara_enabled": bool(self.memory_yara_enabled_var.get()),
-            # No field for it yet (Step 5, 3 Dec): carried through, so saving
-            # the window keeps a backend chosen in config.json.
+            # No fields for these yet (Step 5, 3 Dec): carried through, so
+            # saving the window keeps what config.json chose.
             "dynamic_autoruns_backend": str(
-                (getattr(self.app, "cfg", None) or {}).get("dynamic_autoruns_backend") or "autorunsc"),
+                (getattr(self.app, "cfg", None) or {}).get("dynamic_autoruns_backend") or "native"),
+            "dynamic_autoruns_shadow_backend": str(
+                (getattr(self.app, "cfg", None) or {}).get("dynamic_autoruns_shadow_backend") or ""),
         }
 
     def _save_cfg(self):
@@ -2064,6 +2066,9 @@ class DynamicAnalysisWindow(tk.Toplevel):
             procmon_path=procmon_path,
             procmon_config=procmon_config,
             project_root=self._project_root(),
+            autoruns_backends=tuple(
+                v for v in (self._current_settings().get("dynamic_autoruns_backend"),
+                            self._current_settings().get("dynamic_autoruns_shadow_backend")) if v),
         )
 
         if result.blocked:

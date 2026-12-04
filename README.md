@@ -137,7 +137,7 @@ Current dynamic capabilities include:
 - Dropped-file summary
 - Scheduled task before/after diffing
 - Service before/after diffing
-- Autoruns before/after persistence diffing
+- Autostart before/after persistence diffing, read natively (Run keys, Startup folders, services, drivers, scheduled tasks, WMI subscriptions and more), with Autorunsc as an option
 - Installer-aware observation settings
 - Post-exit observation for installer handoff behavior
 - Cancellation handling with partial summaries
@@ -2070,7 +2070,7 @@ A release zip carries **capa** and **FLOSS**, both Apache-2.0; `tools\VENDORED.t
 | Tool | Gives you | Without it |
 |---|---|---|
 | Procmon | Runtime process, file, registry and network events | No runtime event capture |
-| Autorunsc | Before/after persistence snapshots | Autoruns diffing is skipped and reported |
+| Autorunsc (optional) | An alternative persistence baseline | Nothing: the workbench reads the autostart locations itself, by default |
 | Sysmon | Injection, process tampering, image loads, WMI, DNS, named pipes | That telemetry is reported as not collected |
 | Wireshark (dumpcap, tshark) and Npcap | Packet capture with DNS, TLS SNI and HTTP extraction | Capture falls back to Windows' own `pktmon` |
 | FakeNet-NG | A simulated internet, so a sample proceeds through its real logic | Off by default; contacts go nowhere |
@@ -2079,7 +2079,7 @@ A release zip carries **capa** and **FLOSS**, both Apache-2.0; `tools\VENDORED.t
 | A VirusTotal API key | Enrichment, and the dissent floor | Enrichment reports `skipped` |
 | WeasyPrint (`pdf` extra) | PDF reports | Print the HTML report from a browser |
 
-Inside the analysis VM, `scripts\bootstrap_tools.ps1` installs Sysmon, Wireshark/Npcap, FakeNet-NG, ProcDump, UPX and capa, and `scripts\bootstrap_yara_rules.ps1` installs the YARA rule sets. Procmon and Autorunsc are copied in by hand. `bootstrap_tools.ps1` refuses what looks like physical hardware, because three of those install kernel drivers.
+Inside the analysis VM, `scripts\bootstrap_tools.ps1` installs Sysmon, Wireshark/Npcap, FakeNet-NG, ProcDump, UPX and capa, and `scripts\bootstrap_yara_rules.ps1` installs the YARA rule sets. Procmon is copied in by hand. `bootstrap_tools.ps1` refuses what looks like physical hardware, because three of those install kernel drivers.
 
 ---
 

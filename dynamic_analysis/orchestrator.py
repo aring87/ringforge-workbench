@@ -908,11 +908,51 @@ def _run_autorunsc_snapshot(
     return result
 
 
-#: Where an Autoruns snapshot comes from. **"autorunsc" stays the default**
-#: until the native enumerator (`dynamic_analysis.asep`, Step 5 of
-#: `docs/ROADMAP.md`) has been compared with it in the guest: changing what a
-#: baseline sees changes `persistence_installed`, so it is measured first.
+#: Where an Autoruns snapshot comes from. **"native" is the default since 3 Dec**
+#: (`dynamic_analysis.asep`, Step 5 of `docs/ROADMAP.md`, agreed by the user):
+#: compared with Autorunsc in the guest it matched every task, service and
+#: driver, and it needs nothing a release cannot ship. "autorunsc" stays
+#: selectable, and can run beside it as a shadow (`autoruns_shadow_backend`).
 AUTORUNS_BACKENDS = ("autorunsc", "native")
+DEFAULT_AUTORUNS_BACKEND = "native"
+
+
+def _autoruns_shadow_for(config: dict[str, Any], primary: str) -> dict[str, Any]:
+    """The shadow a run takes, or {} for none. A shadow of the primary
+    backend would measure nothing, so it is none too."""
+    backend = str(config.get("autoruns_shadow_backend") or "").lower()
+    if backend and backend not in AUTORUNS_BACKENDS:
+        raise ValueError(f"autoruns_shadow_backend must be one of {AUTORUNS_BACKENDS}, not {backend!r}")
+    return {"backend": backend} if backend and backend != primary else {}
+
+
+def _shadow_snapshot(shadow: dict[str, Any], side: str, *, autoruns_dir: Path,
+                     autorunsc_path: str | Path, deep_scan: bool, timeout_seconds: int) -> None:
+    """The shadow backend's snapshot for one side ("before" or "after").
+
+    **Measurement only.** With `autoruns_shadow_backend` set, a run takes a
+    second pair of snapshots with the other backend and diffs them too, so
+    one detonation records what both would have reported. That is how
+    switching the default is measured (3 Dec): per run, with nothing else
+    different, rather than against a run of the same sample weeks before.
+    The scorer reads only the primary diff.
+    """
+    backend = shadow["backend"]
+    csv_path = autoruns_dir / f"autoruns_{side}.{backend}.csv"
+    shadow[f"{side}_status"] = _take_autoruns_snapshot(
+        backend=backend, autorunsc_path=autorunsc_path, output_csv=csv_path,
+        deep_scan=deep_scan, timeout_seconds=timeout_seconds)
+    if side != "after":
+        return
+    before = shadow.get("before_status") or {}
+    after = shadow["after_status"]
+    if before.get("success") and after.get("success"):
+        shadow["diff"] = diff_autoruns_snapshots(autoruns_dir / f"autoruns_before.{backend}.csv", csv_path)
+    else:
+        failed = "before" if not before.get("success") else "after"
+        shadow["diff"] = {"available": False, "counts": {},
+                          "reason": f"the shadow {failed} snapshot failed: "
+                                    + str((before if failed == "before" else after).get("error") or "not taken")}
 
 
 def _take_autoruns_snapshot(
@@ -2428,9 +2468,10 @@ def run_dynamic_analysis(
     autoruns_timeout_seconds = int(config.get("autoruns_timeout_seconds",
                                               DEFAULT_AUTORUNS_TIMEOUT_SECONDS))
     autorunsc_path = Path(config.get("autorunsc_path") or _default_autorunsc_path())
-    autoruns_backend = str(config.get("autoruns_backend") or "autorunsc").lower()
+    autoruns_backend = str(config.get("autoruns_backend") or DEFAULT_AUTORUNS_BACKEND).lower()
     if autoruns_backend not in AUTORUNS_BACKENDS:
         raise ValueError(f"autoruns_backend must be one of {AUTORUNS_BACKENDS}, not {autoruns_backend!r}")
+    autoruns_shadow = _autoruns_shadow_for(config, autoruns_backend)
 
     autoruns_before_csv = paths["autoruns"] / "autoruns_before.csv"
     autoruns_after_csv = paths["autoruns"] / "autoruns_after.csv"
@@ -2790,6 +2831,11 @@ def run_dynamic_analysis(
                     status_cb,
                     f"Autoruns before snapshot warning: {autoruns_before_status.get('error', 'unknown error')}",
                 )
+            if autoruns_shadow:
+                _emit(status_cb, f"Snapshotting Autoruns entries (before, {autoruns_shadow['backend']} shadow)...")
+                _shadow_snapshot(autoruns_shadow, "before", autoruns_dir=paths["autoruns"],
+                                 autorunsc_path=autorunsc_path, deep_scan=autoruns_deep_scan,
+                                 timeout_seconds=autoruns_timeout_seconds)
         else:
             _emit(status_cb, "Autoruns snapshot disabled.")
 
@@ -3828,6 +3874,11 @@ def run_dynamic_analysis(
             _emit(status_cb, "Diffing Autoruns snapshots...")
             autoruns_diff_summary = diff_autoruns_snapshots(autoruns_before_csv, autoruns_after_csv)
             write_json(autoruns_diff_json, autoruns_diff_summary)
+        if autoruns_shadow:
+            _emit(status_cb, f"Snapshotting Autoruns entries (after, {autoruns_shadow['backend']} shadow)...")
+            _shadow_snapshot(autoruns_shadow, "after", autoruns_dir=paths["autoruns"],
+                             autorunsc_path=autorunsc_path, deep_scan=autoruns_deep_scan,
+                             timeout_seconds=autoruns_timeout_seconds)
     elif autoruns_enabled and cancelled:
         _emit(status_cb, "Skipping Autoruns after snapshot because run was cancelled.")
 
@@ -3977,6 +4028,10 @@ def run_dynamic_analysis(
         "service_diff_summary": _stored_diff_counts(service_diff_summary),
         "autoruns_diff_summary": _stored_diff_counts(autoruns_diff_summary),
         "autoruns_diff": autoruns_diff_summary,
+        # Which backend produced the diff above, and the shadow's own when one
+        # ran -- read by no scorer, kept for measuring the switch (3 Dec).
+        "autoruns_backend": autoruns_backend,
+        "autoruns_shadow": autoruns_shadow,
         # Named because a report that omits it reads as "nothing else
         # happened" when the truth is "nobody watched the rest".
         "deferred_stage": deferred_stage,

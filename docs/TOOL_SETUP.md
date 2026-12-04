@@ -44,7 +44,7 @@ zip alone.
 | Tool | Licence | Why it is absent |
 |---|---|---|
 | Procmon | Sysinternals EULA | Redistribution prohibited |
-| Autorunsc | Sysinternals EULA | Redistribution prohibited |
+| Autorunsc | Sysinternals EULA | Redistribution prohibited. **Optional**: the workbench reads the autostart locations itself |
 | Sysmon | Sysinternals EULA | Redistribution prohibited |
 | ProcDump | Sysinternals EULA | Redistribution prohibited |
 | Wireshark / Npcap | Npcap is proprietary | Redistributing it needs a paid OEM licence |
@@ -101,7 +101,14 @@ Analysis window's Telemetry line is the same check. Useful switches:
 > event log: check the product's own notifications before deciding a collector
 > is broken.
 
-**It does not install Procmon or Autorunsc.** Those two are manual, below.
+**It does not install Procmon.** That one is manual, below. Autorunsc is no
+longer needed: the persistence baseline is the workbench's own reading of the
+autostart locations (`dynamic_analysis/asep.py`), which matched Autorunsc on
+every scheduled task, service and driver in the analysis guest and takes under
+a second. To use Autorunsc instead, place it as below and set
+`"dynamic_autoruns_backend": "autorunsc"` in `config.json`;
+`"dynamic_autoruns_shadow_backend": "autorunsc"` runs it beside the native
+reader and records both, for comparing them.
 
 ---
 
@@ -140,11 +147,12 @@ The filenames matter. These are what the code actually looks for:
 | dumpcap | `dumpcap.exe` | a normal Wireshark install, or `PATH` |
 | tshark | `tshark.exe` | a normal Wireshark install, or `PATH` |
 
-**Procmon and Autorunsc**: download the Sysinternals Suite from
+**Procmon** (and **Autorunsc**, only if you choose it): download the
+Sysinternals Suite from
 <https://learn.microsoft.com/sysinternals/downloads/sysinternals-suite>, and
-copy `Procmon64.exe` and `autorunsc64.exe` into `tools\`. Run each once by hand
-first — both show a EULA dialog on first launch, and a EULA waiting for a click
-looks exactly like a hung collector.
+copy `Procmon64.exe` (and `autorunsc64.exe`) into `tools\`. Run each once by
+hand first — both show a EULA dialog on first launch, and a EULA waiting for a
+click looks exactly like a hung collector.
 
 **Wireshark**: a normal install to `C:\Program Files\Wireshark` is found without
 copying anything. If you skip it, packet capture falls back to **pktmon**, which

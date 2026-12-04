@@ -324,11 +324,13 @@ flagged as a HackTool and will otherwise be quarantined mid-install.
 > event log: check the product's own notifications before deciding a collector
 > is broken.
 
-**Procmon and Autorunsc are not covered by that script.** Download the
+**Procmon is not covered by that script.** Download the
 [Sysinternals Suite](https://learn.microsoft.com/sysinternals/downloads/sysinternals-suite)
-and copy `Procmon64.exe` and `autorunsc64.exe` into `tools\`.
+and copy `Procmon64.exe` into `tools\`. Autorunsc is optional: the workbench
+reads the autostart locations itself ([TOOL_SETUP.md](TOOL_SETUP.md) says how
+to use Autorunsc instead).
 
-> **Run both once by hand first.** Each shows a EULA dialog on first launch,
+> **Run it once by hand first.** It shows a EULA dialog on first launch,
 > and a EULA waiting for a click is indistinguishable from a hung collector.
 
 ---

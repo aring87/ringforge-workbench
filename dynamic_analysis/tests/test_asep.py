@@ -453,13 +453,15 @@ class ThroughTheExistingDiff(unittest.TestCase):
 class TheBackendSwitch(unittest.TestCase):
     """Autorunsc stays the default until the two are compared in the guest."""
 
-    def test_the_default_is_autorunsc_and_native_is_one_setting_away(self) -> None:
+    def test_the_default_is_native_and_autorunsc_is_one_setting_away(self) -> None:
         from dynamic_analysis.run_config import build_config
 
-        self.assertEqual(build_config(Path("s.exe"), Path("cases/x"), settings={})["autoruns_backend"],
-                         "autorunsc")
-        native = build_config(Path("s.exe"), Path("cases/x"), settings={"dynamic_autoruns_backend": "native"})
-        self.assertEqual(native["autoruns_backend"], "native")
+        default = build_config(Path("s.exe"), Path("cases/x"), settings={})
+        self.assertEqual(default["autoruns_backend"], "native")
+        self.assertEqual(default["autoruns_shadow_backend"], "")
+        chosen = build_config(Path("s.exe"), Path("cases/x"), settings={
+            "dynamic_autoruns_backend": "autorunsc", "dynamic_autoruns_shadow_backend": "native"})
+        self.assertEqual((chosen["autoruns_backend"], chosen["autoruns_shadow_backend"]), ("autorunsc", "native"))
 
     def test_each_backend_is_the_one_that_runs(self) -> None:
         from unittest import mock
@@ -476,6 +478,63 @@ class TheBackendSwitch(unittest.TestCase):
                                            output_csv=tmp / "b.csv")
         self.assertEqual(result["backend"], "autorunsc")
         self.assertIn("autorunsc executable not found", result["error"])
+
+
+class TheShadow(unittest.TestCase):
+    """The other backend's snapshots beside the primary's, for measuring the
+    switch per run (3 Dec). The scorer never reads them."""
+
+    def setUp(self) -> None:
+        import dynamic_analysis.orchestrator as o
+
+        self.o = o
+        self.dir = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.dir, True)
+
+    def test_which_shadow_a_run_takes(self) -> None:
+        self.assertEqual(self.o._autoruns_shadow_for({}, "native"), {})
+        self.assertEqual(self.o._autoruns_shadow_for({"autoruns_shadow_backend": "native"}, "native"), {})
+        self.assertEqual(self.o._autoruns_shadow_for({"autoruns_shadow_backend": "AutorunSC"}, "native"),
+                         {"backend": "autorunsc"})
+        with self.assertRaises(ValueError):
+            self.o._autoruns_shadow_for({"autoruns_shadow_backend": "regedit"}, "native")
+
+    def _fake(self, rows_by_side, fail=()):
+        from unittest import mock
+
+        def take(*, backend, autorunsc_path, output_csv, deep_scan=False, timeout_seconds=0):
+            side = "before" if "before" in output_csv.name else "after"
+            if side in fail:
+                return {"success": False, "error": f"{backend} timed out", "backend": backend}
+            asep.write_csv(rows_by_side[side], output_csv)
+            return {"success": True, "backend": backend}
+
+        return mock.patch.object(self.o, "_take_autoruns_snapshot", side_effect=take)
+
+    def _row(self, entry):
+        return asep._row(**{"Entry Location": r"HKCU\Run", "Entry": entry, "Category": "Logon",
+                            "Image Path": rf"C:\Users\a\AppData\Roaming\{entry}.exe",
+                            "Launch String": rf"C:\Users\a\AppData\Roaming\{entry}.exe"})
+
+    def _both_sides(self, shadow):
+        for side in ("before", "after"):
+            self.o._shadow_snapshot(shadow, side, autoruns_dir=self.dir, autorunsc_path="x",
+                                    deep_scan=False, timeout_seconds=1)
+
+    def test_a_shadow_diff_of_its_own_files(self) -> None:
+        shadow = {"backend": "autorunsc"}
+        with self._fake({"before": [self._row("a")], "after": [self._row("a"), self._row("evil")]}):
+            self._both_sides(shadow)
+        self.assertTrue((self.dir / "autoruns_before.autorunsc.csv").is_file())
+        self.assertEqual(shadow["diff"]["counts"]["new_entries"], 1)
+        self.assertEqual(shadow["diff"]["counts"]["suspicious_new_entries"], 1)
+
+    def test_a_failed_shadow_snapshot_is_not_diffed(self) -> None:
+        shadow = {"backend": "autorunsc"}
+        with self._fake({"before": [self._row("a")], "after": [self._row("a")]}, fail=("before",)):
+            self._both_sides(shadow)
+        self.assertFalse(shadow["diff"]["available"])
+        self.assertIn("before snapshot failed: autorunsc timed out", shadow["diff"]["reason"])
 
 
 @unittest.skipUnless(sys.platform == "win32", "reads a real Windows registry")
