@@ -446,6 +446,38 @@ $r = Remove-RawArtifacts -CaseHome $case -Specs $specs -ProgressSeconds 0 `
 """)
         self.assertIn("type=PSCustomObject count=3 pruned=3500", out)
 
+    def test_the_etw_traces_are_pruned_and_what_they_came_to_is_kept(self) -> None:
+        """Step 5, 4 Dec: the kernel and provider traces and the activity
+        shadow's CSV are inputs, read in the guest; the shadows' `.etw.json`
+        results are what the host compares."""
+        out = self.ps(r"""
+$specs = @(
+  @{ filter = '*.etl';              parent = $null    },
+  @{ filter = 'export.etw.csv';     parent = 'procmon' }
+)
+$case = New-Item -ItemType Directory "$T\case"
+New-Item -ItemType Directory "$case\procmon", "$case\sysmon" | Out-Null
+Set-Content "$case\procmon\kernel.etl" ('k' * 700) -NoNewline
+Set-Content "$case\sysmon\providers.etl" ('p' * 200) -NoNewline
+Set-Content "$case\procmon\export.etw.csv" ('c' * 100) -NoNewline
+Set-Content "$case\procmon\interesting_events.etw.json" '[]' -NoNewline
+Set-Content "$case\sysmon\sysmon_events.etw.json" '[]' -NoNewline
+Set-Content "$case\sysmon\sysmon_summary.etw.json" '{}' -NoNewline
+$r = Remove-RawArtifacts -CaseHome $case -Specs $specs
+"count=$(@($r.pruned).Count) pruned=$($r.prunedBytes)"
+"left=$((Get-ChildItem $case -Recurse -File | ForEach-Object Name | Sort-Object) -join ',')"
+""")
+        self.assertIn("count=3 pruned=1000", out)
+        self.assertIn("left=interesting_events.etw.json,sysmon_events.etw.json,sysmon_summary.etw.json", out)
+
+    def test_the_agent_prunes_the_etw_traces(self) -> None:
+        """The specs above are the agent's: checked against its text, since a
+        prune list the agent does not carry would bring the traces home."""
+        from pathlib import Path
+        agent = (Path(__file__).resolve().parents[2] / "scripts" / "guest_run_agent.ps1").read_text(encoding="utf-8")
+        self.assertIn("@{ filter = '*.etl';              parent = $null    }", agent)
+        self.assertIn("@{ filter = 'export.etw.csv';     parent = 'procmon' }", agent)
+
     def test_nothing_to_prune(self) -> None:
         out = self.ps(r"""
 $case = New-Item -ItemType Directory "$T\empty"

@@ -167,6 +167,10 @@ def build_config(
         # events from the kernel trace and three Windows providers
         # (`dynamic_analysis.etw_sysmon`), which needs nothing installed.
         "sysmon_backend": str(cfg.get("dynamic_sysmon_backend") or "sysmon"),
+        # "" or "etw": ETW recorded beside Procmon and Sysmon and read the same
+        # way, for measuring the switch run by run (never scored).
+        "activity_shadow_backend": str(cfg.get("dynamic_activity_shadow_backend") or ""),
+        "sysmon_shadow_backend": str(cfg.get("dynamic_sysmon_shadow_backend") or ""),
         "memory_yara_enabled": bool(cfg.get("dynamic_memory_yara_enabled", True)),
         # Blank offsets fall through to the run profile's defaults inside the
         # orchestrator, which parses the text itself.

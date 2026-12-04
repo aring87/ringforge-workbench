@@ -859,11 +859,20 @@ try {
   #
   # The Procmon three are scoped to a `procmon` parent so nothing similarly
   # named elsewhere in a case is caught by a bare filename.
+  #
+  # The ETW backends' and shadows' raw streams (Step 5, 4 Dec) are inputs in
+  # the same sense: the kernel trace (`procmon\kernel.etl`), the provider trace
+  # (`sysmon\providers.etl`) and the activity shadow's CSV of the kernel trace
+  # (`procmon\export.etw.csv`), all read in the guest before this point. What
+  # they came to is kept: `interesting_events.etw.json`, the Sysmon shadow's
+  # `*.etw.json`, and the summary's `activity_shadow` and `sysmon_shadow`.
   $pruneSpecs = @(
     @{ filter = '*.dmp';              parent = $null    },
     @{ filter = 'raw.pml';            parent = 'procmon' },
     @{ filter = 'export.csv';         parent = 'procmon' },
-    @{ filter = 'parsed_events.json'; parent = 'procmon' }
+    @{ filter = 'parsed_events.json'; parent = 'procmon' },
+    @{ filter = '*.etl';              parent = $null    },
+    @{ filter = 'export.etw.csv';     parent = 'procmon' }
   )
 
   $pruned = @()

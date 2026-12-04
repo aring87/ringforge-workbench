@@ -672,22 +672,124 @@ def _sentence(text: str) -> str:
 
 
 def recorders_for(procmon_enabled: bool, activity_backend: str, sysmon_enabled: bool,
-                  sysmon_backend: str) -> dict[str, bool]:
-    """Which recorders a run starts, from its two switches and two backends.
+                  sysmon_backend: str, activity_shadow: str = "", sysmon_shadow: str = "") -> dict[str, bool]:
+    """Which recorders a run starts, from its two switches, two backends and
+    two shadows.
 
-    The kernel trace serves either ETW backend and is recorded once. Procmon
-    runs only as the activity backend -- decided here, by the backend, and
-    never by whether a kernel trace exists, because the Sysmon backend can
-    start one beside Procmon, and a Procmon left unstopped and unexported
-    would cost the run its activity.
+    The kernel trace serves either ETW backend, or either ETW shadow, and is
+    recorded once. Procmon runs only as the activity backend -- decided here,
+    by the backend, and never by whether a kernel trace exists, because the
+    Sysmon backend can start one beside Procmon, and a Procmon left unstopped
+    and unexported would cost the run its activity.
+
+    A shadow is ETW recorded beside Procmon or Sysmon for measuring the switch,
+    as `autoruns_shadow_backend` is for Autoruns: the scorer reads only the
+    primary. A shadow of the primary itself measures nothing, so it is none.
     """
+    shadow_activity = procmon_enabled and activity_backend == "procmon" and activity_shadow == "etw"
+    shadow_sysmon = sysmon_enabled and sysmon_backend == "sysmon" and sysmon_shadow == "etw"
+    etw_sysmon = (sysmon_enabled and sysmon_backend == "etw") or shadow_sysmon
     return {
         "procmon": procmon_enabled and activity_backend == "procmon",
-        "kernel_trace": ((procmon_enabled and activity_backend == "etw")
-                         or (sysmon_enabled and sysmon_backend == "etw")),
-        "provider_trace": sysmon_enabled and sysmon_backend == "etw",
+        "kernel_trace": (procmon_enabled and activity_backend == "etw") or shadow_activity or etw_sysmon,
+        "provider_trace": etw_sysmon,
         "sysmon": sysmon_enabled and sysmon_backend == "sysmon",
+        "activity_shadow": shadow_activity,
+        "sysmon_shadow": shadow_sysmon,
     }
+
+
+def _shadow_backend(config: dict[str, Any], key: str) -> str:
+    """"" or "etw": the only shadow there is, beside the default tools."""
+    value = str(config.get(key) or "").lower()
+    if value not in ("", "etw"):
+        raise ValueError(f"{key} must be '' or 'etw', not {value!r}")
+    return value
+
+
+def measure_activity_shadow(etl_path: Path, csv_path: Path, config_path: str | None, *, sample_pid: int | None,
+                            sample_name: str, out_dir: Path, status_cb=None) -> dict[str, Any]:
+    """The ETW activity shadow, read the way the run read Procmon's.
+
+    **Measurement only.** The kernel trace is converted through the same
+    Procmon config into `export.etw.csv`, and its rows go through the same
+    findings, VM-artifact, ntdll and dropped-file passes, each with its own
+    lineage. What comes back is compact -- counts, hits and names -- because
+    the guest prunes the raw streams before the copy, and the comparison is
+    made from these on the host, run by run (`compare_backend_shadows.py`).
+    Nothing here feeds the score.
+    """
+    _emit(status_cb, "Reading the ETW activity shadow...")
+    result: dict[str, Any] = {"backend": "etw"}
+    try:
+        result["conversion"] = etw_activity.etl_to_procmon_csv(etl_path, csv_path, config_path)
+        events = parse_procmon_csv(csv_path)
+        interesting = find_interesting_events(events)
+        write_json(out_dir / "interesting_events.etw.json", interesting)
+        findings = summarize_dynamic_findings(events, interesting, sample_pid=sample_pid, sample_name=sample_name)
+        resolved = findings.get("descendant_pids")
+        pids = set(resolved) if resolved is not None else None
+        vm_reads = collect_vm_artifact_reads(events, descendant_pids=pids)
+        unhooking = collect_ntdll_unhooking(events, descendant_pids=pids)
+        dropped = collect_dropped_file_candidates(events, descendant_pids=pids)
+        dropped_files = enrich_dropped_files(dropped)
+        dropped_summary = summarize_dropped_files(dropped_files)
+        # What the score reads, kept whole beside the primary's, so the host
+        # can rescore the run with the shadow swapped in. The dropped files go
+        # as the list: the installer-scratch rule is applied to the primary's
+        # at the run's end, and the host applies it to these the same way
+        # (`runcontrol.rescore.dropped_part`).
+        write_json(out_dir / "dynamic_findings.etw.json", findings)
+        write_json(out_dir / "dropped_files.etw.json", dropped_files)
+        result.update({
+            "categories": summarize_procmon_events(events),
+            "interesting": summarize_interesting_events(interesting),
+            "findings_counts": findings.get("counts", {}),
+            "descendant_pids": sorted(pids) if pids is not None else None,
+            "vm_artifact_hits": sorted({str(h.get("artifact") or h.get("name") or "")
+                                        for h in vm_reads.get("hits", []) or []}),
+            "ntdll_unhooking": unhooking.get("counts", {}),
+            "dropped_candidates": sorted({Path(str(c.get("path", ""))).name.lower() for c in dropped}),
+            "dropped_suspicious": int(dropped_summary.get("suspicious", 0) or 0),
+        })
+    except Exception as error:      # MemoryError included: a shadow must never cost the run
+        result["error"] = f"{type(error).__name__}: {error}"
+        _emit(status_cb, f"ETW activity shadow not read: {error}")
+    return result
+
+
+def measure_sysmon_shadow(kernel_etl: Path, provider_etl: Path | None, *, sample_pid: int | None,
+                          sample_name: str, out_dir: Path, status_cb=None) -> dict[str, Any]:
+    """The ETW Sysmon shadow, summarised the way the run summarised Sysmon's.
+
+    **Measurement only**, as the activity shadow is: its own lineage from its
+    own process creates, Sysmon's own summary, the events and summary kept
+    beside Sysmon's as `*.etw.json`, and a compact record for the host's
+    comparison. Nothing here feeds the score.
+    """
+    _emit(status_cb, "Reading the ETW Sysmon shadow...")
+    result: dict[str, Any] = {"backend": "etw"}
+    try:
+        events, result["conversion"] = etw_sysmon.convert(kernel_etl, provider_etl)
+        pids = sample_descendant_pids(events, sample_pid=sample_pid, sample_name=sample_name) or None
+        summary = summarize_sysmon_events(events, descendant_pids=pids)
+        write_json(out_dir / "sysmon_events.etw.json", events)
+        write_json(out_dir / "sysmon_summary.etw.json", summary)
+        result.update({
+            "total_events": summary.get("total_events", 0),
+            "counts": summary.get("counts", {}),
+            "high_severity_count": summary.get("high_severity_count", 0),
+            "injection_events": len(summary.get("injection_events", []) or []),
+            "dns_queries": list(summary.get("dns_queries", []) or []),
+            "highlights": [[h.get("event_id"), h.get("severity"), h.get("title"), str(h.get("detail", ""))[:160]]
+                           for h in summary.get("highlights", []) or []],
+            "lineage_resolved": summary.get("lineage_resolved"),
+            "provider_trace": provider_etl is not None,
+        })
+    except Exception as error:      # a shadow must never cost the run
+        result["error"] = f"{type(error).__name__}: {error}"
+        _emit(status_cb, f"ETW Sysmon shadow not read: {error}")
+    return result
 
 
 def start_kernel_trace(etl_path: Path, result: dict[str, Any], status_cb=None,
@@ -2630,7 +2732,14 @@ def run_dynamic_analysis(
     provider_trace: ProviderTrace | None = None
     etw_sysmon_result: dict[str, Any] = {}
     provider_etl = paths["sysmon"] / "providers.etl"
-    recorders = recorders_for(procmon_enabled, activity_backend, sysmon_enabled, sysmon_backend)
+    # ETW beside Procmon and Sysmon, for measuring the switch run by run
+    # (`recorders_for`); "" for none.
+    activity_shadow_backend = _shadow_backend(config, "activity_shadow_backend")
+    sysmon_shadow_backend = _shadow_backend(config, "sysmon_shadow_backend")
+    activity_shadow_result: dict[str, Any] = {}
+    sysmon_shadow_result: dict[str, Any] = {}
+    recorders = recorders_for(procmon_enabled, activity_backend, sysmon_enabled, sysmon_backend,
+                              activity_shadow_backend, sysmon_shadow_backend)
     sysmon_evtx = paths["sysmon"] / "sysmon_events.evtx"
     sysmon_events_json = paths["sysmon"] / "sysmon_events.json"
     sysmon_summary_json = paths["sysmon"] / "sysmon_summary.json"
@@ -3073,10 +3182,13 @@ def run_dynamic_analysis(
         if recorders["kernel_trace"]:
             kernel_trace = start_kernel_trace(activity_etl, etw_activity_result, status_cb)
 
-        if recorders["provider_trace"]:
+        # For the ETW Sysmon backend or its shadow; it needs the kernel trace.
+        if recorders["provider_trace"] and kernel_trace is not None:
+            provider_trace = start_kernel_trace(provider_etl, etw_sysmon_result, status_cb,
+                                                trace_factory=ProviderTrace)
+
+        if sysmon_enabled and sysmon_backend == "etw":
             if kernel_trace is not None:
-                provider_trace = start_kernel_trace(provider_etl, etw_sysmon_result, status_cb,
-                                                    trace_factory=ProviderTrace)
                 # The window still opens: the PowerShell and crash-evidence
                 # queries are bounded by it, whoever records Sysmon's events.
                 sysmon_since = sysmon_mark_start()
@@ -3466,6 +3578,14 @@ def run_dynamic_analysis(
                 sysmon_status_result = {"success": False, "error": str(error)}
                 _emit(status_cb, f"Sysmon collection warning: {error}")
 
+        # Measurement only, after Sysmon's own collection: the traces were
+        # stopped above, in this same teardown.
+        if recorders["sysmon_shadow"] and kernel_trace is not None:
+            sysmon_shadow_result = measure_sysmon_shadow(
+                activity_etl, provider_etl if provider_trace is not None else None,
+                sample_pid=sample_pid_seen.get("pid"), sample_name=sample_path.name,
+                out_dir=paths["sysmon"], status_cb=status_cb)
+
         # After Sysmon, not before it. Script blocks are attributed by the PID
         # that ran them, and Sysmon's ProcessCreate records are what resolve the
         # sample's tree. Collected first -- as this was -- the only filter is
@@ -3833,6 +3953,14 @@ def run_dynamic_analysis(
                         pass
                     _emit(status_cb,
                           "Procmon analysis ran out of memory, continuing without it.")
+
+            # Measurement only, after Procmon's own chain, so a shadow that
+            # runs out of memory has nothing of the primary's to take with it.
+            if recorders["activity_shadow"] and kernel_trace is not None:
+                activity_shadow_result = measure_activity_shadow(
+                    activity_etl, paths["procmon"] / "export.etw.csv", procmon_config_path or None,
+                    sample_pid=sample_pid_seen.get("pid"), sample_name=sample_path.name,
+                    out_dir=paths["procmon"], status_cb=status_cb)
 
             # Network artifacts are parsed even when Procmon is off, since the
             # capture stands on its own.
@@ -4262,6 +4390,10 @@ def run_dynamic_analysis(
         # `etw_activity`, which records it for either backend).
         "sysmon_backend": sysmon_backend,
         "etw_sysmon": etw_sysmon_result,
+        # ETW recorded beside Procmon and Sysmon, read the same way, for the
+        # host's run-by-run comparison; {} when no shadow ran. Never scored.
+        "activity_shadow": activity_shadow_result,
+        "sysmon_shadow": sysmon_shadow_result,
         "sysmon_preflight": sysmon_preflight,
         "sysmon_collection": sysmon_status_result,
         "sysmon_summary": sysmon_summary,

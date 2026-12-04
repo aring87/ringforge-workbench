@@ -1754,6 +1754,10 @@ class DynamicAnalysisWindow(tk.Toplevel):
                 (getattr(self.app, "cfg", None) or {}).get("dynamic_activity_backend") or "procmon"),
             "dynamic_sysmon_backend": str(
                 (getattr(self.app, "cfg", None) or {}).get("dynamic_sysmon_backend") or "sysmon"),
+            "dynamic_activity_shadow_backend": str(
+                (getattr(self.app, "cfg", None) or {}).get("dynamic_activity_shadow_backend") or ""),
+            "dynamic_sysmon_shadow_backend": str(
+                (getattr(self.app, "cfg", None) or {}).get("dynamic_sysmon_shadow_backend") or ""),
         }
 
     def _save_cfg(self):

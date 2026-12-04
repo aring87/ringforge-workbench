@@ -303,6 +303,103 @@ class SysmonBackendTests(unittest.TestCase):
         self.assertIn("sysmon_backend", str(caught.exception))
 
 
+class ShadowTests(unittest.TestCase):
+    """ETW beside Procmon and Sysmon, for measuring the switch run by run."""
+
+    def recorders(self, *args):
+        got = orchestrator.recorders_for(*args)
+        return {name for name, on in got.items() if on}
+
+    def test_which_recorders_a_shadow_adds(self):
+        self.assertEqual(self.recorders(True, "procmon", True, "sysmon", "etw", ""),
+                         {"procmon", "kernel_trace", "sysmon", "activity_shadow"})
+        self.assertEqual(self.recorders(True, "procmon", True, "sysmon", "", "etw"),
+                         {"procmon", "kernel_trace", "provider_trace", "sysmon", "sysmon_shadow"})
+        self.assertEqual(self.recorders(True, "procmon", True, "sysmon", "etw", "etw"),
+                         {"procmon", "kernel_trace", "provider_trace", "sysmon", "activity_shadow", "sysmon_shadow"})
+
+    def test_a_shadow_of_the_primary_or_of_a_switched_off_tool_is_none(self):
+        self.assertEqual(self.recorders(True, "etw", True, "etw", "etw", "etw"),
+                         {"kernel_trace", "provider_trace"})
+        self.assertEqual(self.recorders(False, "procmon", False, "sysmon", "etw", "etw"), set())
+
+    def test_the_settings_take_only_etw(self):
+        self.assertEqual(orchestrator._shadow_backend({}, "activity_shadow_backend"), "")
+        self.assertEqual(orchestrator._shadow_backend({"x": "ETW"}, "x"), "etw")
+        with self.assertRaises(ValueError):
+            orchestrator._shadow_backend({"x": "procmon"}, "x")
+        from dynamic_analysis.run_config import build_config
+        config = build_config(Path("s.exe"), Path("c"), {"dynamic_sysmon_shadow_backend": "etw"})
+        self.assertEqual((config["activity_shadow_backend"], config["sysmon_shadow_backend"]), ("", "etw"))
+
+    def test_the_activity_shadow_is_read_like_procmons(self):
+        from dynamic_analysis import etw_activity
+        folder = Path(tempfile.mkdtemp())
+        rows = [
+            {"Time of Day": "8:00:00.0000001 AM", "Process Name": "sample.exe", "PID": "100",
+             "Operation": "Process Create", "Path": r"C:\Users\a\AppData\Roaming\x.exe", "Result": "SUCCESS",
+             "Detail": "PID: 200, Command line: x.exe"},
+            {"Time of Day": "8:00:00.0000002 AM", "Process Name": "x.exe", "PID": "200",
+             "Operation": "CreateFile", "Path": r"C:\Users\a\AppData\Roaming\drop.exe", "Result": "SUCCESS",
+             "Detail": "Disposition: Create, Options: , Attributes: N, ShareMode: None, OpenResult: Created"},
+        ]
+
+        def convert(etl, csv_path, config):
+            etw_activity.write_csv(rows, csv_path)
+            return {"events": 2, "rows_kept": 2}
+
+        with mock.patch.object(orchestrator.etw_activity, "etl_to_procmon_csv", side_effect=convert):
+            result = orchestrator.measure_activity_shadow(folder / "kernel.etl", folder / "export.etw.csv", None,
+                                                          sample_pid=100, sample_name="sample.exe", out_dir=folder)
+        self.assertNotIn("error", result)
+        self.assertEqual(result["categories"]["process_create"], 1)
+        self.assertEqual(result["interesting"]["file_create"], 1)
+        self.assertIn(200, result["descendant_pids"])
+        self.assertIn("drop.exe", result["dropped_candidates"])
+        for kept in ("interesting_events.etw.json", "dynamic_findings.etw.json", "dropped_files.etw.json"):
+            self.assertTrue((folder / kept).is_file(), kept)
+
+    def test_a_shadow_that_fails_records_it_and_never_raises(self):
+        folder = Path(tempfile.mkdtemp())
+        with mock.patch.object(orchestrator.etw_activity, "etl_to_procmon_csv", side_effect=MemoryError("big")):
+            result = orchestrator.measure_activity_shadow(folder / "k.etl", folder / "e.csv", None, sample_pid=None,
+                                                          sample_name="s.exe", out_dir=folder)
+        self.assertEqual(result["error"], "MemoryError: big")
+        with mock.patch.object(orchestrator.etw_sysmon, "convert", side_effect=OSError("gone")):
+            result = orchestrator.measure_sysmon_shadow(folder / "k.etl", None, sample_pid=None,
+                                                        sample_name="s.exe", out_dir=folder)
+        self.assertEqual(result["error"], "OSError: gone")
+
+    def test_the_sysmon_shadow_is_summarised_like_sysmons(self):
+        folder = Path(tempfile.mkdtemp())
+        events = [
+            {"event_id": 1, "event_name": "ProcessCreate", "timestamp": "2026-12-04T15:00:00.0000001Z",
+             "process_id": "200", "execution_process_id": "100", "image": r"C:\x.exe", "user": "",
+             "data": {"ProcessId": "200", "ParentProcessId": "100", "Image": r"C:\x.exe",
+                      "ParentImage": r"C:\sample.exe", "CommandLine": "x.exe"}},
+            {"event_id": 8, "event_name": "CreateRemoteThread", "timestamp": "2026-12-04T15:00:01.0000001Z",
+             "process_id": "", "execution_process_id": "100", "image": "", "user": "",
+             "data": {"SourceProcessId": "100", "SourceImage": r"C:\sample.exe", "TargetProcessId": "300",
+                      "TargetImage": r"C:\Windows\explorer.exe"}},
+        ]
+        with mock.patch.object(orchestrator.etw_sysmon, "convert", return_value=(events, {"events": {}})):
+            result = orchestrator.measure_sysmon_shadow(folder / "k.etl", folder / "p.etl", sample_pid=100,
+                                                        sample_name="sample.exe", out_dir=folder)
+        self.assertEqual((result["high_severity_count"], result["injection_events"]), (1, 1))
+        self.assertEqual(result["highlights"][0][2], "Process injection (CreateRemoteThread)")
+        self.assertTrue(result["provider_trace"])
+        self.assertTrue((folder / "sysmon_events.etw.json").is_file())
+        self.assertTrue((folder / "sysmon_summary.etw.json").is_file())
+
+    def test_an_unknown_shadow_is_refused_before_anything_starts(self):
+        self.addCleanup(orchestrator._reset_emit_clock)
+        folder = Path(tempfile.mkdtemp())
+        with self.assertRaises(ValueError) as caught:
+            orchestrator.run_dynamic_analysis({"sample_path": str(folder / "s.exe"), "case_dir": str(folder),
+                                               "sysmon_shadow_backend": "sysmon"})
+        self.assertIn("sysmon_shadow_backend", str(caught.exception))
+
+
 class SettingTests(unittest.TestCase):
     def test_run_config_defaults_to_procmon_and_takes_etw(self):
         from dynamic_analysis.run_config import build_config
