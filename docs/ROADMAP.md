@@ -499,6 +499,13 @@ what the old ones saw.
         real pktmon capture, taken elevated by the user, read the same as
         with tshark. Left: the guest comparison. HANDOFF, *Pick up here — 3
         Dec, last: pktmon*.
+      * **ETW for Procmon, the plan agreed 4 Dec:** across 816 runs the
+        findings used nine Procmon operations. A kernel trace is recorded to
+        ETL during the run and decoded afterwards into Procmon's rows. The
+        ETL reader is built and tested. Next, one elevated side-by-side run
+        by the user (kernel trace, manifest providers and Procmon on a
+        scripted workload). HANDOFF, *Pick up here — 4 Dec, ETW for
+        Procmon*.
 - [ ] Re-measure on the step 3 corpus, rules still frozen, and compare.
       * **Running from 3 Dec, 21:52** on the bench's `85fcbf5` baseline,
         Autorunsc shadowing every run: both held-out malware corpora, then
