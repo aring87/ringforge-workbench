@@ -47,7 +47,7 @@ zip alone.
 | Autorunsc | Sysinternals EULA | Redistribution prohibited. **Optional**: the workbench reads the autostart locations itself |
 | Sysmon | Sysinternals EULA | Redistribution prohibited |
 | ProcDump | Sysinternals EULA | Redistribution prohibited. **Optional** with `"dynamic_memory_dump_backend": "native"`: the workbench writes the same dump itself |
-| Wireshark / Npcap | Npcap is proprietary | Redistributing it needs a paid OEM licence |
+| Wireshark / Npcap | Npcap is proprietary | Redistributing it needs a paid OEM licence. **Optional** with `"dynamic_capture_backend": "pktmon"` and `"dynamic_pcap_parser": "native"`: Windows captures, and the workbench reads the capture itself |
 | FakeNet-NG | see upstream | Not redistributed pending a licence check |
 | YARA rule sets | mixed, some non-commercial | You choose what you trust; the workbench ships only its own rules |
 
@@ -166,8 +166,15 @@ click looks exactly like a hung collector.
 
 **Wireshark**: a normal install to `C:\Program Files\Wireshark` is found without
 copying anything. If you skip it, packet capture falls back to **pktmon**, which
-ships with Windows and needs no driver — lower fidelity, no third-party
-dependency.
+ships with Windows and needs no driver. **Skip it only with the native parser
+as well**: the capture was read by Wireshark's `tshark`, and without it the
+pcap is kept but nothing in it reaches the verdict. With
+`"dynamic_pcap_parser": "native"` in `config.json` the workbench reads it
+itself (`dynamic_analysis/pcap_native.py`). Over the 856 captures the sweeps
+left, it read the same DNS names, TLS server names, HTTP requests and
+connections as tshark, in 3 seconds against 28 minutes.
+`"dynamic_capture_backend": "pktmon"` chooses pktmon even where Wireshark is
+installed. Both stay as they were unless set.
 
 ---
 

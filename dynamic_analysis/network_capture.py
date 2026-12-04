@@ -127,6 +127,27 @@ def pktmon_available() -> bool:
     return shutil.which("pktmon.exe") is not None or shutil.which("pktmon") is not None
 
 
+#: Who captures. "auto" is what it always was: dumpcap when Wireshark is
+#: installed, else pktmon. "pktmon" chooses Windows' built-in one even where
+#: dumpcap exists, which is how the two are compared on a bench that has both
+#: (ROADMAP Step 5); "dumpcap" refuses to fall back.
+CAPTURE_BACKENDS = ("auto", "dumpcap", "pktmon")
+DEFAULT_CAPTURE_BACKEND = "auto"
+
+#: Who reads the capture. "tshark" ships with Wireshark; "native" is
+#: `dynamic_analysis.pcap_native`, which needs nothing installed. tshark stays
+#: the default until the two have been compared (ROADMAP Step 5).
+PCAP_PARSERS = ("tshark", "native")
+DEFAULT_PCAP_PARSER = "tshark"
+
+
+def _capture_backend(value: object) -> str:
+    backend = str(value or DEFAULT_CAPTURE_BACKEND).lower()
+    if backend not in CAPTURE_BACKENDS:
+        raise ValueError(f"capture backend must be one of {CAPTURE_BACKENDS}, not {backend!r}")
+    return backend
+
+
 def list_interfaces(dumpcap_path: str | Path | None = None) -> list[dict[str, Any]]:
     """Enumerate capture interfaces.
 
@@ -520,15 +541,30 @@ def npcap_available() -> bool | None:
     return False
 
 
-def capture_status(dumpcap_path: str | Path | None = None) -> dict[str, Any]:
+def capture_status(dumpcap_path: str | Path | None = None,
+                   backend: str = DEFAULT_CAPTURE_BACKEND,
+                   parser: str = DEFAULT_PCAP_PARSER) -> dict[str, Any]:
     """Preflight summary describing whether packet capture can run."""
+    requested = _capture_backend(backend)
+    parser = str(parser or DEFAULT_PCAP_PARSER).lower()
     dumpcap = find_dumpcap(dumpcap_path)
     tshark = find_tshark()
     pktmon = pktmon_available()
-    npcap = npcap_available()
+    npcap = npcap_available() if requested != "pktmon" else None
 
     warning = ""
-    if dumpcap is not None:
+    if requested == "pktmon":
+        backend, available = "pktmon", pktmon
+        note = (
+            "pktmon chosen: Windows' own capture, no driver to install, "
+            "converted to pcapng after the run."
+            if pktmon else
+            "pktmon was chosen and is not on this machine (Windows 10 1809 or later has it)."
+        )
+    elif requested == "dumpcap" and dumpcap is None:
+        backend, available = "dumpcap", False
+        note = "dumpcap was chosen and was not found. Install Wireshark, or choose pktmon."
+    elif dumpcap is not None:
         backend, available = "dumpcap", True
         note = "dumpcap found; captures will be written as pcapng."
         # dumpcap drives Npcap. Without the driver the binary starts and
@@ -569,8 +605,10 @@ def capture_status(dumpcap_path: str | Path | None = None) -> dict[str, Any]:
         "npcap_available": npcap,
         "warning": warning,
         "note": note,
+        "requested_backend": requested,
+        "parser": parser,
         "parse_note": (
-            "" if tshark is not None
+            "" if parser == "native" or tshark is not None
             else "tshark not found; the pcap is saved but will not be parsed automatically."
         ),
     }
@@ -593,11 +631,13 @@ class PacketCapture:
         interface: str | None = None,
         dumpcap_path: str | Path | None = None,
         capture_filter: str = "",
+        backend: str = DEFAULT_CAPTURE_BACKEND,
     ):
         self.output_path = Path(output_path)
         self.interface = interface or ""
         self.dumpcap_path = dumpcap_path
         self.capture_filter = capture_filter
+        self.requested_backend = _capture_backend(backend)
         self.backend = ""
         self.process: Optional[subprocess.Popen] = None
         self._etl_path: Optional[Path] = None
@@ -609,9 +649,18 @@ class PacketCapture:
     def start(self) -> dict[str, Any]:
         self.output_path.parent.mkdir(parents=True, exist_ok=True)
 
+        if self.requested_backend == "pktmon":
+            if pktmon_available():
+                return self._start_pktmon()
+            self.error = "pktmon was chosen and is not on this machine"
+            return {"started": False, "backend": "pktmon", "error": self.error}
+
         dumpcap = find_dumpcap(self.dumpcap_path)
         if dumpcap is not None:
             return self._start_dumpcap(dumpcap)
+        if self.requested_backend == "dumpcap":
+            self.error = "dumpcap was chosen and was not found"
+            return {"started": False, "backend": "dumpcap", "error": self.error}
         if pktmon_available():
             return self._start_pktmon()
 
@@ -662,6 +711,20 @@ class PacketCapture:
         if self._etl_path.exists():
             self._etl_path.unlink()
 
+        # **pktmon's packet filters outlive its sessions.** One left behind --
+        # by an operator, or a script that was interrupted -- would narrow
+        # every later capture to it, silently: the run would read as a quiet
+        # one. This machine exists to watch everything, so they are cleared.
+        filters_cleared = False
+        try:
+            cleared = subprocess.run(
+                ["pktmon", "filter", "remove"],
+                capture_output=True, text=True, timeout=60, errors="replace", creationflags=no_window(),
+            )
+            filters_cleared = cleared.returncode == 0
+        except Exception:
+            pass
+
         try:
             result = subprocess.run(
                 [
@@ -677,11 +740,13 @@ class PacketCapture:
 
         if result.returncode != 0:
             self.error = (result.stderr or result.stdout or "").strip()
-            return {"started": False, "backend": "pktmon", "error": self.error}
+            return {"started": False, "backend": "pktmon", "error": self.error,
+                    "filters_cleared": filters_cleared}
 
         self.backend = "pktmon"
         self.started = True
-        return {"started": True, "backend": "pktmon", "error": ""}
+        return {"started": True, "backend": "pktmon", "error": "",
+                "filters_cleared": filters_cleared}
 
     # -- stop -------------------------------------------------------------
 
@@ -792,11 +857,36 @@ def _tshark_fields(
     return rows
 
 
-def parse_pcap(pcap_path: str | Path, tshark_path: str | Path | None = None) -> dict[str, Any]:
-    """Extract DNS, TLS SNI, HTTP and outbound connections from a capture."""
+def _tshark_rows(tshark: Path, pcap: Path) -> dict[str, list]:
+    """The four queries the summary is built from, as tshark answers them."""
+    return {
+        "dns": [row[0] if row else "" for row in
+                _tshark_fields(tshark, pcap, "dns.flags.response == 0", ["dns.qry.name"])],
+        "sni": [row[0] if row else "" for row in
+                _tshark_fields(tshark, pcap, "tls.handshake.type == 1",
+                               ["tls.handshake.extensions_server_name"])],
+        "http": _tshark_fields(tshark, pcap, "http.request",
+                               ["http.request.method", "http.host", "http.request.uri"]),
+        "syn": _tshark_fields(tshark, pcap, "tcp.flags.syn == 1 && tcp.flags.ack == 0",
+                              ["ip.dst", "tcp.dstport"]),
+    }
+
+
+def parse_pcap(pcap_path: str | Path, tshark_path: str | Path | None = None,
+               parser: str = DEFAULT_PCAP_PARSER) -> dict[str, Any]:
+    """Extract DNS, TLS SNI, HTTP and outbound connections from a capture.
+
+    `parser` picks who reads it; the summary is built from their rows the same
+    way either way, so a difference between the two is a difference in what
+    they read, not in how it was counted.
+    """
+    parser = str(parser or DEFAULT_PCAP_PARSER).lower()
+    if parser not in PCAP_PARSERS:
+        raise ValueError(f"pcap parser must be one of {PCAP_PARSERS}, not {parser!r}")
     pcap = Path(pcap_path)
     summary: dict[str, Any] = {
         "parsed": False,
+        "parser": parser,
         "note": "",
         "dns_queries": [],
         "tls_sni": [],
@@ -811,35 +901,45 @@ def parse_pcap(pcap_path: str | Path, tshark_path: str | Path | None = None) -> 
         summary["note"] = "capture file not found"
         return summary
 
-    tshark = find_tshark(tshark_path)
-    if tshark is None:
-        summary["note"] = (
-            "tshark not found; pcap saved for manual analysis but not parsed."
-        )
-        return summary
+    if parser == "native":
+        from dynamic_analysis.pcap_native import extract_rows
+        rows = extract_rows(pcap)
+        if rows.get("error"):
+            summary["note"] = f"the capture could not be read: {rows['error']}"
+            return summary
+        summary["packets_read"] = rows.get("packets", 0)
+        summary["packets_unreadable"] = rows.get("unreadable", 0)
+    else:
+        tshark = find_tshark(tshark_path)
+        if tshark is None:
+            summary["note"] = (
+                "tshark not found; pcap saved for manual analysis but not parsed."
+            )
+            return summary
+        rows = _tshark_rows(tshark, pcap)
 
+    return _summarize_rows(summary, rows)
+
+
+def _summarize_rows(summary: dict[str, Any], rows: dict[str, list]) -> dict[str, Any]:
     # DNS questions.
     dns: list[str] = []
-    for row in _tshark_fields(tshark, pcap, "dns.flags.response == 0", ["dns.qry.name"]):
-        name = row[0].strip() if row else ""
+    for value in rows.get("dns", []):
+        name = (value or "").strip()
         if name and name not in dns:
             dns.append(name)
 
     # TLS SNI from ClientHello.
     sni: list[str] = []
-    for row in _tshark_fields(
-        tshark, pcap, "tls.handshake.type == 1", ["tls.handshake.extensions_server_name"]
-    ):
-        name = row[0].strip() if row else ""
+    for value in rows.get("sni", []):
+        name = (value or "").strip()
         if name and name not in sni:
             sni.append(name)
 
     # Plaintext HTTP requests.
     http: list[dict[str, str]] = []
-    for row in _tshark_fields(
-        tshark, pcap, "http.request",
-        ["http.request.method", "http.host", "http.request.uri"],
-    ):
+    for row in rows.get("http", []):
+        row = list(row)
         row += [""] * (3 - len(row))
         entry = {"method": row[0].strip(), "host": row[1].strip(), "uri": row[2].strip()}
         if entry["host"] and entry not in http:
@@ -849,10 +949,8 @@ def parse_pcap(pcap_path: str | Path, tshark_path: str | Path | None = None) -> 
     connections: list[dict[str, str]] = []
     destinations: list[str] = []
     unusual: list[dict[str, str]] = []
-    for row in _tshark_fields(
-        tshark, pcap, "tcp.flags.syn == 1 && tcp.flags.ack == 0",
-        ["ip.dst", "tcp.dstport"],
-    ):
+    for row in rows.get("syn", []):
+        row = list(row)
         row += [""] * (2 - len(row))
         dst, port = row[0].strip(), row[1].strip()
         if not dst:

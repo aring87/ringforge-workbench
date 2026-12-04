@@ -140,6 +140,11 @@ def build_config(
 
         "sysmon_enabled": bool(cfg.get("dynamic_sysmon_enabled", True)),
         "pcap_enabled": bool(cfg.get("dynamic_pcap_enabled", True)),
+        # "auto" (dumpcap if Wireshark is installed, else pktmon), "dumpcap"
+        # or "pktmon"; and who reads the capture, "tshark" or "native"
+        # (`dynamic_analysis.pcap_native`). Both as before unless set.
+        "capture_backend": str(cfg.get("dynamic_capture_backend") or "auto"),
+        "pcap_parser": str(cfg.get("dynamic_pcap_parser") or "tshark"),
         # Off by default and deliberately so: it installs a traffic diverter,
         # which stays opt-in.
         "fakenet_enabled": bool(cfg.get("dynamic_fakenet_enabled", False)),

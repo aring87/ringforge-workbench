@@ -1468,7 +1468,10 @@ class DynamicAnalysisWindow(tk.Toplevel):
             from dynamic_analysis.memory_yara import memory_yara_status
 
             self._sysmon_preflight = sysmon_status()
-            self._pcap_preflight = capture_status()
+            saved = getattr(self.app, "cfg", None) or {}
+            self._pcap_preflight = capture_status(
+                backend=saved.get("dynamic_capture_backend") or "auto",
+                parser=saved.get("dynamic_pcap_parser") or "tshark")
             self._fakenet_preflight = fakenet_status(self.fakenet_path_var.get().strip() or None)
             # From the saved settings, not `_current_settings()`: that reads
             # every field, and one half-typed number would void this whole
@@ -1739,6 +1742,10 @@ class DynamicAnalysisWindow(tk.Toplevel):
                 (getattr(self.app, "cfg", None) or {}).get("dynamic_autoruns_shadow_backend") or ""),
             "dynamic_memory_dump_backend": str(
                 (getattr(self.app, "cfg", None) or {}).get("dynamic_memory_dump_backend") or "procdump"),
+            "dynamic_capture_backend": str(
+                (getattr(self.app, "cfg", None) or {}).get("dynamic_capture_backend") or "auto"),
+            "dynamic_pcap_parser": str(
+                (getattr(self.app, "cfg", None) or {}).get("dynamic_pcap_parser") or "tshark"),
         }
 
     def _save_cfg(self):

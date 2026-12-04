@@ -488,6 +488,16 @@ what the old ones saw.
         `dynamic_memory_dump_backend`; ProcDump stays the default until a
         guest comparison, which waits for the bench. HANDOFF, *Pick up here
         — 3 Dec late, ProcDump*.
+      * **`pktmon` next, started 3 Dec:** capturing was never the whole
+        dependency; tshark read every capture, and without Wireshark nothing
+        in it reached the verdict. `dynamic_analysis/pcap_native.py` reads
+        pcap and pcapng itself. Over all 856 captures the sweeps left, it
+        gave the same DNS, SNI, HTTP and connections as tshark, field for
+        field and in order. On real TLS and HTTP stacks over loopback it
+        matched too. Selected by `dynamic_pcap_parser`;
+        `dynamic_capture_backend` chooses pktmon where Wireshark exists. Not
+        yet read: a pktmon capture itself (it needs Administrator), and the
+        guest comparison. HANDOFF, *Pick up here — 3 Dec, last: pktmon*.
 - [ ] Re-measure on the step 3 corpus, rules still frozen, and compare.
       * **Running from 3 Dec, 21:52** on the bench's `85fcbf5` baseline,
         Autorunsc shadowing every run: both held-out malware corpora, then

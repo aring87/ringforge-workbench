@@ -80,7 +80,11 @@ from dynamic_analysis.memory_yara import (
     summarize_memory_yara,
 )
 from dynamic_analysis.network_capture import (
+    CAPTURE_BACKENDS,
     COMMON_PORTS,
+    DEFAULT_CAPTURE_BACKEND,
+    DEFAULT_PCAP_PARSER,
+    PCAP_PARSERS,
     PacketCapture,
     capture_status,
     extract_network_iocs,
@@ -2493,6 +2497,15 @@ def run_dynamic_analysis(
 
     pcap_enabled = bool(config.get("pcap_enabled", True))
     dumpcap_path = config.get("dumpcap_path") or ""
+    # Who captures ("auto", "dumpcap", "pktmon") and who reads the capture
+    # ("tshark", "native"): see `network_capture.CAPTURE_BACKENDS`. Checked
+    # here, before anything starts, so a typo cannot cost a run its capture.
+    capture_backend = str(config.get("capture_backend") or DEFAULT_CAPTURE_BACKEND).lower()
+    if capture_backend not in CAPTURE_BACKENDS:
+        raise ValueError(f"capture_backend must be one of {CAPTURE_BACKENDS}, not {capture_backend!r}")
+    pcap_parser = str(config.get("pcap_parser") or DEFAULT_PCAP_PARSER).lower()
+    if pcap_parser not in PCAP_PARSERS:
+        raise ValueError(f"pcap_parser must be one of {PCAP_PARSERS}, not {pcap_parser!r}")
     network_interface = config.get("network_interface") or ""
     capture_filter = config.get("capture_filter") or ""
     pcap_file = paths["network"] / "capture.pcapng"
@@ -2595,7 +2608,8 @@ def run_dynamic_analysis(
     sysmon_preflight = sysmon_status(sysmon_path) if sysmon_enabled else {
         "available": False, "note": "Sysmon collection disabled for this run."
     }
-    pcap_preflight = capture_status(dumpcap_path) if pcap_enabled else {
+    pcap_preflight = capture_status(dumpcap_path, backend=capture_backend,
+                                    parser=pcap_parser) if pcap_enabled else {
         "available": False, "note": "Packet capture disabled for this run."
     }
     fakenet_preflight = fakenet_status(fakenet_path) if fakenet_enabled else {
@@ -2890,6 +2904,7 @@ def run_dynamic_analysis(
                     interface=network_interface or None,
                     dumpcap_path=dumpcap_path or None,
                     capture_filter=capture_filter,
+                    backend=capture_backend,
                 )
                 pcap_start_result = packet_capture.start()
                 if pcap_start_result.get("started"):
@@ -3645,7 +3660,7 @@ def run_dynamic_analysis(
             if pcap_stop_result.get("pcap_exists"):
                 _emit(status_cb, "Parsing packet capture...")
                 try:
-                    network_summary = parse_pcap(pcap_file)
+                    network_summary = parse_pcap(pcap_file, parser=pcap_parser)
                     network_summary["capture"] = pcap_stop_result
                     write_json(network_summary_json, network_summary)
 
@@ -4066,6 +4081,8 @@ def run_dynamic_analysis(
         # true`, and a run that does not is the first thing to look at.
         "bench_profile": machine,
         "pcap_enabled": pcap_enabled,
+        "capture_backend": capture_backend,
+        "pcap_parser": pcap_parser,
         "pcap_preflight": pcap_preflight,
         "pcap_capture": pcap_stop_result,
         "network_summary": network_summary,
