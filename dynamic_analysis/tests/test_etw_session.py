@@ -1,0 +1,261 @@
+"""The ETW activity backend's kernel trace, and how a run uses it.
+
+The session calls go through a seam the tests replace, so the start, the
+stale-session restart and the stop are exercised without Administrator. One
+real test checks that an unelevated start fails as it should; one more records
+a real trace, only when the suite runs elevated.
+"""
+
+from __future__ import annotations
+
+import ctypes
+import os
+import tempfile
+import unittest
+import uuid
+from pathlib import Path
+from unittest import mock
+
+from dynamic_analysis import etw_session as es
+from dynamic_analysis import orchestrator
+
+
+class FakeApi:
+    """StartTraceW and ControlTraceW, scripted."""
+
+    def __init__(self, starts=(0,), stops=(0,), events_lost=0):
+        self.starts, self.stops = list(starts), list(stops)
+        self.events_lost = events_lost
+        self.calls = []
+
+    def start_trace(self, name, buffer):
+        props = es.EVENT_TRACE_PROPERTIES.from_buffer(buffer)
+        self.calls.append(("start", name, props.LogFileMode, props.EnableFlags))
+        return self.starts.pop(0), 0xABC
+
+    def control_trace(self, handle, name, buffer, code):
+        self.calls.append(("stop", handle, name, code))
+        es.EVENT_TRACE_PROPERTIES.from_buffer(buffer).EventsLost = self.events_lost
+        return self.stops.pop(0)
+
+
+class PropertiesTests(unittest.TestCase):
+    def test_the_layout_is_the_sdks(self):
+        expected = 120 if ctypes.sizeof(ctypes.c_void_p) == 8 else 116
+        self.assertEqual(ctypes.sizeof(es.EVENT_TRACE_PROPERTIES), expected)
+
+    def test_a_private_sequential_session_with_the_flags_of_4_dec(self):
+        self.assertEqual(es.ACTIVITY_FLAGS, 0x6030207)
+        buffer = es.properties(Path("C:/cases/x/procmon/kernel.etl"), es.ACTIVITY_FLAGS)
+        props = es.EVENT_TRACE_PROPERTIES.from_buffer(buffer)
+        self.assertEqual(props.LogFileMode, es.EVENT_TRACE_FILE_MODE_SEQUENTIAL | es.EVENT_TRACE_SYSTEM_LOGGER_MODE)
+        self.assertEqual((props.BufferSize, props.MinimumBuffers, props.MaximumBuffers), (1024, 64, 512))
+        self.assertEqual(props.Wnode.BufferSize, len(buffer))
+        name = ctypes.wstring_at(ctypes.addressof(buffer) + props.LogFileNameOffset)
+        self.assertTrue(name.lower().endswith("kernel.etl"))
+
+    def test_a_path_too_long_for_the_block_is_refused(self):
+        with self.assertRaises(es.EtwSessionError):
+            es.properties(Path("C:/" + "a" * 1100 + ".etl"))
+
+
+class SessionTests(unittest.TestCase):
+    def setUp(self):
+        self.etl = Path(tempfile.mkdtemp()) / "procmon" / "kernel.etl"
+
+    def test_start_and_stop(self):
+        api = FakeApi(events_lost=3)
+        trace = es.KernelTrace(self.etl, api=api)
+        started = trace.start()
+        self.assertTrue(started["started"])
+        self.assertIsNone(started["stale_session_stopped"])
+        self.assertTrue(trace.running)
+        self.assertTrue(self.etl.parent.is_dir())
+        stopped = trace.stop()
+        self.assertEqual(stopped["events_lost"], 3)
+        self.assertFalse(trace.running)
+        # Stopped by its own handle, not by name.
+        self.assertEqual(api.calls[-1], ("stop", 0xABC, None, es.EVENT_TRACE_CONTROL_STOP))
+        self.assertEqual(trace.stop()["stopped"], False)       # twice is harmless
+        self.assertEqual(len(api.calls), 2)
+
+    def test_a_session_left_by_a_dead_run_is_stopped_and_replaced(self):
+        api = FakeApi(starts=(es.ERROR_ALREADY_EXISTS, 0), stops=(0,))
+        started = es.KernelTrace(self.etl, api=api).start()
+        self.assertEqual([c[0] for c in api.calls], ["start", "stop", "start"])
+        self.assertEqual(api.calls[1][2], es.SESSION_NAME)
+        self.assertTrue(started["stale_session_stopped"]["stopped"])
+
+    def test_access_denied_says_administrator(self):
+        with self.assertRaises(es.EtwSessionError) as caught:
+            es.KernelTrace(self.etl, api=FakeApi(starts=(es.ERROR_ACCESS_DENIED,))).start()
+        self.assertIn("Administrator", str(caught.exception))
+
+    def test_a_bad_handle_falls_back_to_the_name(self):
+        api = FakeApi(stops=(es.ERROR_INVALID_PARAMETER, 0))
+        trace = es.KernelTrace(self.etl, api=api)
+        trace.start()
+        self.assertTrue(trace.stop()["stopped"])
+        self.assertEqual(api.calls[-1][2], es.SESSION_NAME)
+
+    def test_a_failed_stop_raises_and_is_not_retried(self):
+        api = FakeApi(stops=(es.ERROR_WMI_INSTANCE_NOT_FOUND,))
+        trace = es.KernelTrace(self.etl, api=api)
+        trace.start()
+        with self.assertRaises(es.EtwSessionError):
+            trace.stop()
+        self.assertFalse(trace.running)
+
+    def test_status(self):
+        if os.name != "nt":
+            self.assertFalse(es.kernel_trace_status()["available"])
+            return
+        self.assertFalse(es.kernel_trace_status(admin=False)["available"])
+        self.assertIn("Administrator", es.kernel_trace_status(admin=False)["note"])
+        self.assertTrue(es.kernel_trace_status(admin=True)["available"])
+
+
+class RunTests(unittest.TestCase):
+    """The orchestrator's three steps for the ETW backend."""
+
+    def setUp(self):
+        self.folder = Path(tempfile.mkdtemp())
+        self.lines = []
+
+    def test_a_trace_that_will_not_start_is_a_gap_not_a_dead_run(self):
+        result = {}
+        factory = lambda path: es.KernelTrace(path, api=FakeApi(starts=(es.ERROR_ACCESS_DENIED,)))
+        trace = orchestrator.start_kernel_trace(self.folder / "kernel.etl", result, self.lines.append, factory)
+        self.assertIsNone(trace)
+        self.assertFalse(result["start"]["started"])
+        self.assertTrue(any("continuing without it" in line for line in self.lines))
+
+    def test_start_then_stop_records_both(self):
+        result = {}
+        factory = lambda path: es.KernelTrace(path, api=FakeApi(starts=(es.ERROR_ALREADY_EXISTS, 0), stops=(0, 0),
+                                                                events_lost=2))
+        trace = orchestrator.start_kernel_trace(self.folder / "kernel.etl", result, self.lines.append, factory)
+        self.assertTrue(result["start"]["started"])
+        self.assertTrue(any("earlier run" in line for line in self.lines))
+        orchestrator.stop_kernel_trace(trace, result, self.lines.append)
+        self.assertEqual(result["stop"]["events_lost"], 2)
+        self.assertTrue(any("lost 2 event" in line for line in self.lines))
+        orchestrator.stop_kernel_trace(trace, result, self.lines.append)     # the teardown may run it again
+
+    def test_a_stop_that_fails_is_recorded_not_raised(self):
+        result = {}
+        trace = es.KernelTrace(self.folder / "kernel.etl", api=FakeApi(stops=(es.ERROR_WMI_INSTANCE_NOT_FOUND,)))
+        trace.start()
+        orchestrator.stop_kernel_trace(trace, result, self.lines.append)
+        self.assertFalse(result["stop"]["stopped"])
+
+    def test_the_conversion_writes_the_csv_procmon_would_have(self):
+        result = {}
+        csv_path = self.folder / "export.csv"
+        with mock.patch.object(orchestrator.etw_activity, "etl_to_procmon_csv",
+                               return_value={"events": 10, "rows_kept": 4}) as convert:
+            self.assertTrue(orchestrator.convert_kernel_trace(self.folder / "kernel.etl", csv_path, "cfg.pmc",
+                                                              result, self.lines.append))
+        convert.assert_called_once_with(self.folder / "kernel.etl", csv_path, "cfg.pmc")
+        self.assertEqual(result["conversion"]["rows_kept"], 4)
+
+    def test_a_conversion_that_fails_drops_the_activity_not_the_run(self):
+        result = {}
+        with mock.patch.object(orchestrator.etw_activity, "etl_to_procmon_csv", side_effect=MemoryError("big")):
+            self.assertFalse(orchestrator.convert_kernel_trace(self.folder / "k.etl", self.folder / "e.csv", None,
+                                                               result, self.lines.append))
+        self.assertEqual(result["conversion"]["error"], "MemoryError: big")
+
+    def test_capture_quality_names_the_recorder(self):
+        quality = orchestrator._build_capture_quality(
+            procmon_enabled=True, procmon_started=False, sample_launch_attempted=True, exit_code=0,
+            procmon_summary={}, activity_label="kernel trace")
+        details = [check["detail"] for check in quality["checks"]]
+        self.assertIn("The kernel trace did not start.", details)
+        self.assertIn("No kernel trace events were parsed.", details)
+        names = [check["name"] for check in quality["checks"]]
+        self.assertIn("procmon_started", names)
+        default = orchestrator._build_capture_quality(
+            procmon_enabled=True, procmon_started=True, sample_launch_attempted=True, exit_code=0,
+            procmon_summary={"file_create": 3})
+        self.assertIn("Procmon capture started.", [check["detail"] for check in default["checks"]])
+        self.assertIn("Parsed 3 Procmon events.", [check["detail"] for check in default["checks"]])
+
+    def test_an_unknown_backend_is_refused_before_anything_starts(self):
+        # The run points its status log into the case folder before the check.
+        self.addCleanup(orchestrator._reset_emit_clock)
+        with self.assertRaises(ValueError) as caught:
+            orchestrator.run_dynamic_analysis({"sample_path": str(self.folder / "s.exe"),
+                                               "case_dir": str(self.folder), "activity_backend": "etv"})
+        self.assertIn("activity_backend", str(caught.exception))
+
+
+class SettingTests(unittest.TestCase):
+    def test_run_config_defaults_to_procmon_and_takes_etw(self):
+        from dynamic_analysis.run_config import build_config
+        self.assertEqual(build_config(Path("s.exe"), Path("c"), {})["activity_backend"], "procmon")
+        chosen = build_config(Path("s.exe"), Path("c"), {"dynamic_activity_backend": "etw"})
+        self.assertEqual(chosen["activity_backend"], "etw")
+
+    def test_the_preflight_does_not_ask_for_procmon_when_etw_records(self):
+        from dynamic_analysis.preflight import run_preflight
+        folder = Path(tempfile.mkdtemp())
+        sample = folder / "s.exe"
+        sample.write_bytes(b"MZ")
+        common = dict(sample=sample, case_home=folder, dynamic_output=folder, procmon_enabled=True,
+                      procmon_path=folder / "missing" / "Procmon64.exe", project_root=folder,
+                      describe=lambda path: {"captures_registry_reads": True}, admin=False)
+        procmon = run_preflight(**common)
+        etw = run_preflight(**common, activity_backend="etw")
+        self.assertTrue(any("Procmon is enabled" in issue for issue in procmon.issues))
+        self.assertFalse(any("Procmon" in issue for issue in etw.issues))
+        self.assertTrue(any("The kernel trace" in warning for warning in etw.warnings))
+
+
+def _elevated() -> bool:
+    return os.name == "nt" and es.kernel_trace_status()["available"]
+
+
+@unittest.skipUnless(os.name == "nt", "a kernel trace is a Windows thing")
+class RealSessionTests(unittest.TestCase):
+    @unittest.skipIf(_elevated(), "elevated: the start would succeed")
+    def test_unelevated_the_start_is_refused_cleanly(self):
+        trace = es.KernelTrace(Path(tempfile.mkdtemp()) / "kernel.etl", name="RingForge test " + uuid.uuid4().hex[:8])
+        with self.assertRaises(es.EtwSessionError) as caught:
+            trace.start()
+        self.assertIn("Administrator", str(caught.exception))
+        self.assertFalse(trace.running)
+
+    @unittest.skipUnless(_elevated(), "needs Administrator, as the run does")
+    def test_elevated_a_real_trace_reads_back_as_procmons_rows(self):
+        import winreg
+        from dynamic_analysis import etw_activity
+
+        folder = Path(tempfile.mkdtemp())
+        trace = es.KernelTrace(folder / "kernel.etl", name="RingForge test " + uuid.uuid4().hex[:8])
+        trace.start()
+        try:
+            drop = folder / "etw-session-drop.exe"
+            drop.write_bytes(b"MZ" + b"\0" * 4094)
+            key = r"Software\RingForgeEtwSessionTest"
+            with winreg.CreateKey(winreg.HKEY_CURRENT_USER, key) as handle:
+                winreg.SetValueEx(handle, "Payload", 0, winreg.REG_SZ, "x")
+            winreg.DeleteKey(winreg.HKEY_CURRENT_USER, key)
+        finally:
+            stopped = trace.stop()
+        self.assertEqual(stopped["events_lost"], 0)
+        rows, stats = etw_activity.convert(folder / "kernel.etl")
+        mine = [row for row in rows if row["PID"] == str(os.getpid())]
+        creates = [row for row in mine if row["Operation"] == "CreateFile"
+                   and row["Path"].lower() == str(drop).lower()]
+        self.assertTrue(any("Disposition: OverwriteIf," in row["Detail"] or "Disposition: Create," in row["Detail"]
+                            for row in creates), creates)
+        self.assertTrue(any(row["Operation"] == "WriteFile" and row["Path"].lower() == str(drop).lower()
+                            for row in mine))
+        self.assertTrue(any(row["Operation"] == "RegSetValue"
+                            and row["Path"].lower() == r"hkcu\software\ringforgeetwsessiontest\payload"
+                            for row in mine), [r["Path"] for r in mine if r["Operation"].startswith("Reg")][:20])
+
+
+if __name__ == "__main__":
+    unittest.main()

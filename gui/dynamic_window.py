@@ -1746,6 +1746,8 @@ class DynamicAnalysisWindow(tk.Toplevel):
                 (getattr(self.app, "cfg", None) or {}).get("dynamic_capture_backend") or "auto"),
             "dynamic_pcap_parser": str(
                 (getattr(self.app, "cfg", None) or {}).get("dynamic_pcap_parser") or "tshark"),
+            "dynamic_activity_backend": str(
+                (getattr(self.app, "cfg", None) or {}).get("dynamic_activity_backend") or "procmon"),
         }
 
     def _save_cfg(self):
@@ -2083,6 +2085,7 @@ class DynamicAnalysisWindow(tk.Toplevel):
             autoruns_backends=tuple(
                 v for v in (self._current_settings().get("dynamic_autoruns_backend"),
                             self._current_settings().get("dynamic_autoruns_shadow_backend")) if v),
+            activity_backend=self._current_settings().get("dynamic_activity_backend") or "procmon",
         )
 
         if result.blocked:

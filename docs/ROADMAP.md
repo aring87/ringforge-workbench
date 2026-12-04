@@ -509,9 +509,13 @@ what the old ones saw.
         CreateFile 13,239 of 13,241. All 19 workload actions are found. The
         pipeline's interesting events are equal but for file_create, 266
         against 255: opens by file-system filters that Procmon never sees.
-        Not wired into the run yet; a guest comparison waits for the bench.
         HANDOFF, *Pick up here — 4 Dec, ETW for Procmon: the side-by-side
         run*.
+      * **Wired into the run, 4 Dec, not the default:**
+        `dynamic_activity_backend` "etw" records the kernel trace for the
+        run (`dynamic_analysis/etw_session.py`) and converts it into the CSV
+        Procmon's export would have written; Procmon stays the default. A
+        guest comparison waits for the bench.
 - [ ] Re-measure on the step 3 corpus, rules still frozen, and compare.
       * **Running from 3 Dec, 21:52** on the bench's `85fcbf5` baseline,
         Autorunsc shadowing every run: both held-out malware corpora, then

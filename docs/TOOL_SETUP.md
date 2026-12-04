@@ -43,7 +43,7 @@ zip alone.
 
 | Tool | Licence | Why it is absent |
 |---|---|---|
-| Procmon | Sysinternals EULA | Redistribution prohibited |
+| Procmon | Sysinternals EULA | Redistribution prohibited. **Optional** with `"dynamic_activity_backend": "etw"`: Windows records a kernel trace, and the workbench turns it into Procmon's rows |
 | Autorunsc | Sysinternals EULA | Redistribution prohibited. **Optional**: the workbench reads the autostart locations itself |
 | Sysmon | Sysinternals EULA | Redistribution prohibited |
 | ProcDump | Sysinternals EULA | Redistribution prohibited. **Optional** with `"dynamic_memory_dump_backend": "native"`: the workbench writes the same dump itself |
@@ -119,6 +119,18 @@ Side by side with ProcDump, on the same suspended processes (32-bit and
 for byte apart from the kernel's shared clock page. ProcDump stays the default
 until the two have been compared in the analysis guest. Either way the dumper
 needs the workbench elevated.
+
+**Procmon can be skipped, by choice for now.** With
+`"dynamic_activity_backend": "etw"` in `config.json`, the run records a kernel
+trace in a private Windows session (`dynamic_analysis/etw_session.py`) and
+turns it into the CSV Procmon would have exported, through the same Procmon
+config's filter (`dynamic_analysis/etw_activity.py`). The config file is
+still read; Procmon itself is not run. On one side-by-side run beside
+Procmon, process creates, image loads, registry writes and renames matched row
+for row, file creates 13,239 of 13,241. The trace also sees about 2% more file
+opens: those made by file-system filters such as antivirus, which Procmon
+never sees. Procmon stays the default until the two have been compared in the
+analysis guest. Either way it needs the workbench elevated.
 
 ---
 

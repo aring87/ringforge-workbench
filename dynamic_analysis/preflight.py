@@ -214,11 +214,14 @@ def run_preflight(
     describe=describe_procmon_filter,
     admin: bool | None = None,
     autoruns_backends: Sequence[str] = ("native",),
+    activity_backend: str = "procmon",
 ) -> Preflight:
     """Every gate on a dynamic run, as data.
 
     `admin` is injectable so the elevation warning can be exercised on a bench
-    that happens to be elevated, or on one that is not.
+    that happens to be elevated, or on one that is not. `activity_backend`
+    "etw" records a kernel trace instead of running Procmon, so Procmon's
+    executable is not needed; its config still is, for the filter.
     """
     sample = Path(sample)
     case_home = Path(case_home)
@@ -239,7 +242,9 @@ def run_preflight(
                 f"{label} is not writable:\n{folder}\n\n{error}")
 
     if procmon_enabled:
-        if not procmon_path.exists():
+        if activity_backend == "etw":
+            pass                    # Procmon is not run; only its config is read
+        elif not procmon_path.exists():
             result.issues.append(
                 "Procmon is enabled but the executable was not found:\n"
                 f"{procmon_path}")
@@ -263,8 +268,9 @@ def run_preflight(
 
     elevated = is_running_as_admin() if admin is None else admin
     if os.name == "nt" and not elevated:
+        recorder = "The kernel trace" if activity_backend == "etw" else "Procmon capture"
         result.warnings.append(
-            "RingForge is not running as Administrator. Procmon capture, "
+            f"RingForge is not running as Administrator. {recorder}, "
             "service snapshots, scheduled task snapshots, and Autoruns "
             "collection may be incomplete.")
 

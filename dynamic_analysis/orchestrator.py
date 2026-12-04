@@ -99,6 +99,13 @@ from dynamic_analysis.procmon_runner import (
     start_procmon_capture,
     terminate_procmon_capture,
 )
+from dynamic_analysis import etw_activity
+from dynamic_analysis.etw_session import (
+    ACTIVITY_BACKENDS,
+    DEFAULT_ACTIVITY_BACKEND,
+    EtwSessionError,
+    KernelTrace,
+)
 from dynamic_analysis.procmon_parser import (
     find_interesting_events,
     parse_procmon_csv,
@@ -656,6 +663,65 @@ def _sum_numeric_values(data: dict[str, Any]) -> int:
     return total
 
 
+def start_kernel_trace(etl_path: Path, result: dict[str, Any], status_cb=None,
+                       trace_factory=KernelTrace) -> KernelTrace | None:
+    """Start the ETW activity backend's kernel trace; None if it would not.
+
+    The same rule as Procmon's start: a recorder that will not start is a
+    coverage gap, not a dead run. `result["start"]` says what happened.
+    """
+    _emit(status_cb, "Starting the kernel trace (ETW activity backend)...")
+    try:
+        trace = trace_factory(etl_path)
+        result["start"] = trace.start()
+    except (EtwSessionError, OSError) as error:
+        result["start"] = {"started": False, "error": str(error)}
+        _emit(status_cb, f"The kernel trace did not start, continuing without it: {error}")
+        return None
+    if result["start"].get("stale_session_stopped"):
+        _emit(status_cb, "Stopped a kernel trace an earlier run left running.")
+    return trace
+
+
+def stop_kernel_trace(trace: KernelTrace, result: dict[str, Any], status_cb=None) -> None:
+    """Stop it, whatever else went wrong: a kernel session outlives this
+    process, so one not stopped here goes on writing until the guest reboots.
+    Called from the run's teardown."""
+    if not trace.running:
+        return
+    _emit(status_cb, "Stopping the kernel trace...")
+    try:
+        result["stop"] = trace.stop()
+    except Exception as error:
+        result["stop"] = {"stopped": False, "error": str(error)}
+        _emit(status_cb, f"Kernel trace stop warning: {error}")
+        return
+    lost = int(result["stop"].get("events_lost") or 0)
+    if lost:
+        _emit(status_cb, f"The kernel trace lost {lost} event(s).")
+
+
+def convert_kernel_trace(etl_path: Path, csv_path: Path, config_path: str | None, result: dict[str, Any],
+                         status_cb=None) -> bool:
+    """The trace into the CSV Procmon's export would have written, through the
+    same config's filter, so the chain after it cannot tell the two apart.
+
+    False, with `result["conversion"]["error"]`, when it fails: one collector
+    must not take the others' evidence with it, the rule Procmon's export
+    follows too.
+    """
+    _emit(status_cb, "Converting the kernel trace into Procmon's rows...")
+    try:
+        conversion = etw_activity.etl_to_procmon_csv(etl_path, csv_path, config_path)
+    except Exception as error:
+        result["conversion"] = {"error": f"{type(error).__name__}: {error}"}
+        _emit(status_cb, f"Kernel trace conversion failed, continuing without it: {error}")
+        return False
+    result["conversion"] = conversion
+    _emit(status_cb, f"Kernel trace: {conversion.get('events', 0)} events, {conversion.get('rows_kept', 0)} rows.")
+    return True
+
+
 def _build_capture_quality(
     *,
     procmon_enabled: bool,
@@ -663,8 +729,14 @@ def _build_capture_quality(
     sample_launch_attempted: bool,
     exit_code: int | None,
     procmon_summary: dict[str, Any],
+    activity_label: str = "Procmon",
 ) -> dict[str, Any]:
+    """`activity_label` names the recorder in the details ("Procmon", or
+    "kernel trace" for the ETW backend); the checks' names stay `procmon_*`."""
     total_events = _sum_numeric_values(procmon_summary)
+    procmon = activity_label == "Procmon"
+    recorder = "Procmon capture" if procmon else f"The {activity_label}"
+    subject = activity_label if procmon else f"The {activity_label}"
 
     checks = [
         {
@@ -685,14 +757,14 @@ def _build_capture_quality(
                 {
                     "name": "procmon_started",
                     "passed": procmon_started,
-                    "detail": "Procmon capture started." if procmon_started else "Procmon did not start.",
+                    "detail": f"{recorder} started." if procmon_started else f"{subject} did not start.",
                 },
                 {
                     "name": "procmon_events_parsed",
                     "passed": total_events > 0,
-                    "detail": f"Parsed {total_events} Procmon events."
+                    "detail": f"Parsed {total_events} {activity_label} events."
                     if total_events > 0
-                    else "No Procmon events were parsed.",
+                    else f"No {activity_label} events were parsed.",
                 },
             ]
         )
@@ -2448,12 +2520,25 @@ def run_dynamic_analysis(
     procmon_enabled = bool(config.get("procmon_enabled", False))
     procmon_path = config.get("procmon_path")
     procmon_config_path = config.get("procmon_config_path")
+    # Who records the activity the pipeline reads as Procmon's CSV: "procmon"
+    # (default) or "etw", a kernel trace converted into the same CSV through
+    # the same config's filter (`etw_session`, `etw_activity`).
+    # `procmon_enabled` stays the switch for collecting activity at all, so
+    # everything downstream of the CSV is the same for both. Checked here,
+    # before anything starts, so a typo cannot cost a run its activity.
+    activity_backend = str(config.get("activity_backend") or DEFAULT_ACTIVITY_BACKEND).lower()
+    if activity_backend not in ACTIVITY_BACKENDS:
+        raise ValueError(f"activity_backend must be one of {ACTIVITY_BACKENDS}, not {activity_backend!r}")
+    activity_label = "Procmon" if activity_backend == "procmon" else "kernel trace"
+    kernel_trace: KernelTrace | None = None
+    etw_activity_result: dict[str, Any] = {}
 
     # Read here rather than at capture start so a run that never gets that far
     # still records which filter it would have used.
     procmon_filter = describe_procmon_filter(procmon_config_path)
 
     procmon_backing = paths["procmon"] / "raw.pml"
+    activity_etl = paths["procmon"] / "kernel.etl"
     procmon_csv = paths["procmon"] / "export.csv"
     procmon_json = paths["procmon"] / "parsed_events.json"
     procmon_interesting_json = paths["procmon"] / "interesting_events.json"
@@ -2934,7 +3019,12 @@ def run_dynamic_analysis(
 
         _raise_if_cancelled(cancel_event)
 
-        if procmon_enabled:
+        if procmon_enabled and activity_backend == "etw":
+            if not procmon_filter.get("captures_registry_reads"):
+                _emit(status_cb, f"Procmon filter: {procmon_filter.get('note', '')}")
+            kernel_trace = start_kernel_trace(activity_etl, etw_activity_result, status_cb)
+            procmon_started = kernel_trace is not None
+        elif procmon_enabled:
             _emit(status_cb, "Starting Procmon capture...")
             # Said out loud at launch rather than only in the summary. A filter
             # that cannot see the thing a run was set up to look for is worth
@@ -3124,7 +3214,9 @@ def run_dynamic_analysis(
                 memory_summary = summarize_memory_dumps(memory_dump_result)
                 _emit(status_cb, f"Memory dump stop warning: {error}")
 
-        if procmon_enabled and procmon_started:
+        if kernel_trace is not None:
+            stop_kernel_trace(kernel_trace, etw_activity_result, status_cb)
+        elif procmon_enabled and procmon_started:
             _emit(status_cb, "Stopping Procmon capture...")
             try:
                 terminate_procmon_capture(procmon_path)
@@ -3462,7 +3554,11 @@ def run_dynamic_analysis(
             # parsed into zero events -- "Procmon ran and saw nothing" is
             # precisely the false-clean this project exists to prevent.
             procmon_exported = False
-            if procmon_enabled and procmon_started:
+            if procmon_enabled and procmon_started and kernel_trace is not None:
+                procmon_exported = convert_kernel_trace(
+                    activity_etl, procmon_csv, procmon_config_path or None, etw_activity_result, status_cb)
+                procmon_started = procmon_exported
+            elif procmon_enabled and procmon_started:
                 _emit(status_cb, "Exporting Procmon CSV...")
                 try:
                     export_procmon_csv(
@@ -3915,8 +4011,9 @@ def run_dynamic_analysis(
         sample_launch_attempted=sample_launch_attempted,
         exit_code=exit_code,
         procmon_summary=procmon_summary,
+        activity_label=activity_label,
     )
-    
+
     if cancelled:
         capture_quality["status"] = "cancelled"
         capture_quality["note"] = cancellation_reason or "Dynamic analysis was cancelled before full telemetry collection completed."
@@ -4031,6 +4128,11 @@ def run_dynamic_analysis(
         # capture setting that was not in the record, on a run whose result
         # turned entirely on it.
         "procmon_filter": procmon_filter,
+        # "procmon" or "etw", and with "etw" the kernel trace's start, stop
+        # (events lost) and conversion counts. The checks keep their
+        # `procmon_` names for both, so every reader of them works unchanged.
+        "activity_backend": activity_backend,
+        "etw_activity": etw_activity_result,
         "autoruns_enabled": autoruns_enabled,
         "autoruns_deep_scan": autoruns_deep_scan,
         "autoruns_before_status": autoruns_before_status,

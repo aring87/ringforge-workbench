@@ -159,6 +159,10 @@ def build_config(
         # "procdump" (the default until the guest comparison) or "native":
         # `dynamic_analysis.process_dump`, which needs nothing installed.
         "memory_dump_backend": str(cfg.get("dynamic_memory_dump_backend") or "procdump"),
+        # "procmon" (the default until a guest comparison) or "etw": a kernel
+        # trace turned into Procmon's CSV (`dynamic_analysis.etw_activity`),
+        # which needs nothing installed.
+        "activity_backend": str(cfg.get("dynamic_activity_backend") or "procmon"),
         "memory_yara_enabled": bool(cfg.get("dynamic_memory_yara_enabled", True)),
         # Blank offsets fall through to the run profile's defaults inside the
         # orchestrator, which parses the text itself.
