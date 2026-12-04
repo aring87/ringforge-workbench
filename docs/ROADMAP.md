@@ -475,10 +475,16 @@ what the old ones saw.
       * **Compared with Autorunsc in the guest, 3 Dec:** after the fixes
         the first comparison asked for, it matches every scheduled task
         (251), service (305) and driver (421) Autorunsc lists, in 0.8 s.
-      * **Not the default yet:** `dynamic_autoruns_backend` selects it. The
-        default waits for the user's word. HANDOFF, *Pick up here — 3 Dec,
-        Step 5 started*.
+      * **The default since 3 Dec (`85fcbf5`), on the user's word.**
+        Autorunsc stays an option (`dynamic_autoruns_backend`), and a
+        shadow (`dynamic_autoruns_shadow_backend`) records its diff beside
+        the native one in each run, for measuring the switch.
 - [ ] Re-measure on the step 3 corpus, rules still frozen, and compare.
+      * **Running from 3 Dec, 21:52** on the bench's `85fcbf5` baseline,
+        Autorunsc shadowing every run: both held-out malware corpora, then
+        both benign, 405 samples, ending about 15 Dec. The smoke run agreed
+        on all 3 runs, score and band included. HANDOFF, *Pick up here —
+        3 Dec night, the re-measurement is running*.
 
 Only if RingForge goes to other people (not decided):
 - [ ] Code signing for the released binary.
