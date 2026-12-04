@@ -495,9 +495,10 @@ what the old ones saw.
         gave the same DNS, SNI, HTTP and connections as tshark, field for
         field and in order. On real TLS and HTTP stacks over loopback it
         matched too. Selected by `dynamic_pcap_parser`;
-        `dynamic_capture_backend` chooses pktmon where Wireshark exists. Not
-        yet read: a pktmon capture itself (it needs Administrator), and the
-        guest comparison. HANDOFF, *Pick up here — 3 Dec, last: pktmon*.
+        `dynamic_capture_backend` chooses pktmon where Wireshark exists. A
+        real pktmon capture, taken elevated by the user, read the same as
+        with tshark. Left: the guest comparison. HANDOFF, *Pick up here — 3
+        Dec, last: pktmon*.
 - [ ] Re-measure on the step 3 corpus, rules still frozen, and compare.
       * **Running from 3 Dec, 21:52** on the bench's `85fcbf5` baseline,
         Autorunsc shadowing every run: both held-out malware corpora, then
