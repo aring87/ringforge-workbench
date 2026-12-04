@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import ctypes
 import os
+import shutil
 import tempfile
 import unittest
 import uuid
@@ -232,6 +233,8 @@ class RealSessionTests(unittest.TestCase):
         from dynamic_analysis import etw_activity
 
         folder = Path(tempfile.mkdtemp())
+        # The trace holds a moment of the whole machine's activity: not kept.
+        self.addCleanup(shutil.rmtree, folder, True)
         trace = es.KernelTrace(folder / "kernel.etl", name="RingForge test " + uuid.uuid4().hex[:8])
         trace.start()
         try:
