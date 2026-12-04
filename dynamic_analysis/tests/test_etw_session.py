@@ -449,6 +449,145 @@ class NetworkShadowTests(unittest.TestCase):
             self.assertIn(key, str(caught.exception))
 
 
+def _minidump(path: Path, module: str, ranges: list[tuple[int, int]]) -> Path:
+    """A small real minidump: one module and these memory ranges, via
+    test_minidump's builder."""
+    import struct
+    from dynamic_analysis.minidump import MEMORY64_LIST, MODULE_LIST
+    from dynamic_analysis.tests import test_minidump as m
+    name = m._string(module)
+    memory = b"".join(b"\xCC" * size for _, size in ranges)
+    modules = struct.pack("<I", 1) + m._module_entry(0x400000, 0x1000, 0, 0)
+    memory64 = struct.pack("<QQ", len(ranges), 0) + b"".join(struct.pack("<QQ", va, size) for va, size in ranges)
+    raw = bytearray(m._dump({MODULE_LIST: modules, MEMORY64_LIST: memory64}, name + memory))
+    name_rva = len(raw) - len(memory) - len(name)
+    struct.pack_into("<I", raw, 32 + 24 + 4 + 20, name_rva)          # the module's name
+    memory64_rva = 32 + 24 + len(modules)
+    struct.pack_into("<Q", raw, memory64_rva + 8, len(raw) - len(memory))  # where its bytes start
+    path.write_bytes(bytes(raw))
+    return path
+
+
+class MemoryShadowTests(unittest.TestCase):
+    """The other dumper's images, compared and read like the primary's."""
+
+    def test_pairs_are_compared_and_the_shadows_read_like_the_primarys(self):
+        folder = Path(tempfile.mkdtemp())
+        same_a = _minidump(folder / "a_1_t5.dmp", r"C:\s\a.exe", [(0x10000, 16)])
+        same_b = _minidump(folder / "a_1_t5.native.dmp", r"C:\s\a.exe", [(0x10000, 16)])
+        other_a = _minidump(folder / "b_2_t5.dmp", r"C:\s\b.exe", [(0x10000, 16)])
+        other_b = _minidump(folder / "b_2_t5.native.dmp", r"C:\s\b.exe", [(0x10000, 16), (0x20000, 8)])
+        result_in = {"shadow_backend": "native", "dumps": [
+            {"pid": 1, "name": "a.exe", "path": str(same_a), "success": True, "duration_seconds": 2,
+             "shadow": {"path": str(same_b), "success": True, "duration_seconds": 3, "backend": "native"}},
+            {"pid": 2, "name": "b.exe", "path": str(other_a), "success": True, "duration_seconds": 2,
+             "shadow": {"path": str(other_b), "success": True, "duration_seconds": 3, "backend": "native"}},
+            {"pid": 3, "name": "c.exe", "path": "", "success": True,
+             "shadow": {"path": "", "success": False, "error": "OpenProcess failed"}},
+        ]}
+        seen = {}
+
+        def carve(dump_records, **kwargs):
+            seen["carve"] = [Path(r["path"]).name for r in dump_records]
+            return {"carved": True}
+
+        crash = [{"path": str(folder / "werfault.dmp"), "success": True, "attributed_to_sample": True}]
+        with mock.patch.object(orchestrator, "carve_dumps", side_effect=carve), \
+                mock.patch.object(orchestrator, "summarize_pe_carve", return_value={"counts": {"unmapped": 1}}), \
+                mock.patch.object(orchestrator, "assess_module_dumps", return_value=([], {"budget_exhausted": False})), \
+                mock.patch.object(orchestrator, "summarize_module_integrity", return_value={"counts": {}}), \
+                mock.patch.object(orchestrator, "scan_memory_dumps", return_value={"scanned": True}), \
+                mock.patch.object(orchestrator, "summarize_memory_yara",
+                                  return_value={"counts": {"total_matches": 2}, "memory_only_rules": ["R"]}):
+            result = orchestrator.measure_memory_shadow(
+                result_in, crash, carve=True, integrity=True, integrity_budget=60, yara=True,
+                sample_path=folder / "s.exe", rules_dir=None, yara_timeout=60, carve_hosts=set(), memory_dir=folder)
+        self.assertEqual((result["dumps_attempted"], result["dumps_succeeded"]), (3, 2))
+        self.assertEqual(result["only_primary_succeeded"], 1)
+        self.assertEqual(result["shadow_errors"], ["OpenProcess failed"])
+        self.assertEqual(result["pairs_compared"], 2)
+        self.assertEqual(result["pairs_different_count"], 1)
+        different = result["pairs_different"][0]
+        self.assertEqual((different["name"], different["ranges_only_shadow"], different["modules_equal"]),
+                         ("b.exe", 1, True))
+        # The shadow images and the run's crash dump, never the primary's images.
+        self.assertEqual(seen["carve"], ["a_1_t5.native.dmp", "b_2_t5.native.dmp", "werfault.dmp"])
+        self.assertEqual(result["memory_yara"]["memory_only_rules"], ["R"])
+        for name in ("pe_carve", "module_integrity", "memory_yara"):
+            self.assertTrue((folder / f"{name}_summary.shadow.json").is_file(), name)
+
+    def test_a_pass_that_fails_is_recorded_not_raised(self):
+        folder = Path(tempfile.mkdtemp())
+        dump = _minidump(folder / "a_1_t5.native.dmp", r"C:\s\a.exe", [(0x10000, 16)])
+        result_in = {"shadow_backend": "native", "dumps": [
+            {"pid": 1, "name": "a.exe", "path": "", "success": False,
+             "shadow": {"path": str(dump), "success": True}}]}
+        with mock.patch.object(orchestrator, "scan_memory_dumps", side_effect=MemoryError("big")):
+            result = orchestrator.measure_memory_shadow(
+                result_in, [], carve=False, integrity=False, integrity_budget=60, yara=True,
+                sample_path=folder / "s.exe", rules_dir=None, yara_timeout=60, carve_hosts=set(), memory_dir=folder)
+        self.assertEqual(result["only_shadow_succeeded"], 1)
+        self.assertEqual(result["memory_yara"]["error"], "MemoryError: big")
+
+    def test_ranges_are_compared_as_the_memory_they_cover(self):
+        # The same bytes cut at different places merge to the same spans...
+        a = [(0x1000, 0, 0x1000), (0x2000, 0, 0x1000), (0x8000, 0, 0x10)]
+        b = [(0x1000, 0, 0x800), (0x1800, 0, 0x1800), (0x8000, 0, 0x10)]
+        self.assertEqual(orchestrator._spans(a), orchestrator._spans(b))
+        self.assertEqual(orchestrator._spans(a), {(0x1000, 0x2000), (0x8000, 0x10)})
+        # ...and a gap, or a missing range, stays a difference.
+        self.assertNotEqual(orchestrator._spans(a), orchestrator._spans([(0x1000, 0, 0x1000), (0x2001, 0, 0xFFF)]))
+        self.assertNotEqual(orchestrator._spans(a), orchestrator._spans(a[:2]))
+
+    @unittest.skipUnless(os.name == "nt", "dumps a real process")
+    def test_two_dumpers_in_one_suspension_see_the_same_process(self):
+        """A sleeping Python of this test's own, frozen once and imaged twice:
+        by the native dumper and, where it is found, ProcDump -- as a shadow run
+        takes them -- else by the native dumper again."""
+        import subprocess
+        import sys
+        import time
+        import psutil
+        from dynamic_analysis.memory_dump import find_procdump
+        from dynamic_analysis.process_dump import write_dump
+
+        folder = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, folder, True)
+        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], creationflags=0x08000000)
+        self.addCleanup(child.kill)
+        time.sleep(1.0)
+        process = psutil.Process(child.pid)
+        procdump = find_procdump()
+        process.suspend()
+        try:
+            first = write_dump(child.pid, folder / "python.dmp")
+            if procdump is not None:
+                done = subprocess.run([str(procdump), "-accepteula", "-ma", str(child.pid),
+                                       str(folder / "python.procdump.dmp")], capture_output=True, timeout=300)
+                second_ok = (folder / "python.procdump.dmp").is_file()
+                second = folder / "python.procdump.dmp"
+                self.assertTrue(second_ok, done.stdout[-400:])
+            else:
+                second = folder / "python.native.dmp"
+                self.assertTrue(write_dump(child.pid, second)["success"])
+        finally:
+            process.resume()
+        self.assertTrue(first["success"], first)
+        pair = orchestrator._compare_dump_pair(folder / "python.dmp", second)
+        self.assertTrue(pair["modules_equal"], pair)
+        self.assertTrue(pair["ranges_equal"], pair)
+
+    def test_the_setting(self):
+        from dynamic_analysis.run_config import build_config
+        self.assertEqual(build_config(Path("s.exe"), Path("c"), {})["memory_dump_shadow_backend"], "")
+        self.addCleanup(orchestrator._reset_emit_clock)
+        folder = Path(tempfile.mkdtemp())
+        with self.assertRaises(ValueError) as caught:
+            orchestrator.run_dynamic_analysis({"sample_path": str(folder / "s.exe"), "case_dir": str(folder),
+                                               "memory_dump_shadow_backend": "minidumpwriter"})
+        self.assertIn("memory_dump_shadow_backend", str(caught.exception))
+
+
 class SettingTests(unittest.TestCase):
     def test_run_config_defaults_to_procmon_and_takes_etw(self):
         from dynamic_analysis.run_config import build_config

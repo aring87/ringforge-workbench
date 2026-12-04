@@ -222,6 +222,66 @@ class SessionTests(unittest.TestCase):
             record = session._dump_one(self._target(), 5, "scheduled")
         self.assertIn("the native dumper timed out", record["error"])
 
+    def test_the_shadow_dumps_inside_the_same_suspension(self):
+        """Measurement only: the other dumper sees the same frozen memory."""
+        tmp = Path(tempfile.mkdtemp())
+        session = MemoryDumpSession(output_dir=tmp, dump_offsets=[5], backend="procdump", shadow_backend="native")
+        session._procs = {}
+        session.procdump = Path("procdump64.exe")
+        order = []
+
+        def run(command, **kwargs):
+            order.append("procdump" if str(command[0]).endswith("procdump64.exe") else "native")
+            Path(command[-1]).write_bytes(b"MDMP" + b"\0" * 60)
+            line = json.dumps({"success": True, "error": ""}) if order[-1] == "native" else ""
+            return mock.Mock(returncode=0, stdout=line.encode(), stderr=b"")
+
+        with mock.patch("subprocess.run", side_effect=run), \
+                mock.patch.object(session, "_suspend", side_effect=lambda pid: order.append("suspend") or True), \
+                mock.patch.object(session, "_resume", side_effect=lambda pid: order.append("resume")):
+            record = session._dump_one(self._target(), 5, "scheduled")
+        self.assertEqual(order, ["suspend", "procdump", "native", "resume"])
+        self.assertTrue(record["success"])
+        self.assertEqual(Path(record["path"]).name, "sample.exe_7024_t5.dmp")
+        shadow = record["shadow"]
+        self.assertTrue(shadow["success"], shadow)
+        self.assertEqual(Path(shadow["path"]).name, "sample.exe_7024_t5.native.dmp")
+        self.assertEqual(shadow["backend"], "native")
+
+    def test_a_shadow_of_the_primary_is_none(self):
+        self.assertEqual(MemoryDumpSession(output_dir="x", backend="native", shadow_backend="native").shadow_backend,
+                         "")
+        with self.assertRaises(ValueError):
+            MemoryDumpSession(output_dir="x", shadow_backend="minidumpwriter")
+
+    def test_an_unavailable_shadow_dumper_costs_only_the_shadow(self):
+        session = MemoryDumpSession(output_dir=Path(tempfile.mkdtemp()), backend="procdump", shadow_backend="native")
+        with mock.patch("dynamic_analysis.memory_dump.find_procdump", return_value=Path("procdump64.exe")), \
+                mock.patch("dynamic_analysis.process_dump.native_dump_status",
+                           return_value={"available": False, "note": "no dbghelp"}), \
+                mock.patch("dynamic_analysis.memory_dump.is_elevated", return_value=False):
+            session.start()
+        self.assertEqual((session.shadow_backend, session.shadow_error), ("", "no dbghelp"))
+        self.assertEqual(session.backend, "procdump")
+
+    def test_a_failed_primary_still_gets_its_shadow(self):
+        session = MemoryDumpSession(output_dir=Path(tempfile.mkdtemp()), dump_offsets=[5], backend="native",
+                                    shadow_backend="procdump")
+        session._procs = {}
+        session.procdump = Path("procdump64.exe")
+
+        def run(command, **kwargs):
+            if str(command[0]).endswith("procdump64.exe"):
+                Path(command[-1]).write_bytes(b"MDMP" + b"\0" * 60)
+                return mock.Mock(returncode=1, stdout=b"", stderr=b"")
+            line = json.dumps({"success": False, "error": "OpenProcess failed: win32 error 5"})
+            return mock.Mock(returncode=1, stdout=line.encode(), stderr=b"")
+
+        with mock.patch("subprocess.run", side_effect=run):
+            record = session._dump_one(self._target(), 5, "scheduled")
+        self.assertFalse(record["success"])
+        self.assertTrue(record["shadow"]["success"])
+
     def test_start_does_not_need_procdump(self):
         session = MemoryDumpSession(output_dir=Path(tempfile.mkdtemp()), backend="native")
         with mock.patch("dynamic_analysis.memory_dump.find_procdump", return_value=None), \

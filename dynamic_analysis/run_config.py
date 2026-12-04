@@ -175,6 +175,9 @@ def build_config(
         # capture: measuring the network switch, never scored.
         "capture_shadow_backend": str(cfg.get("dynamic_capture_shadow_backend") or ""),
         "pcap_shadow_parser": str(cfg.get("dynamic_pcap_shadow_parser") or ""),
+        # "" or the other dumper, run on every dump in the same suspension:
+        # measuring the dumper switch, never scored.
+        "memory_dump_shadow_backend": str(cfg.get("dynamic_memory_dump_shadow_backend") or ""),
         "memory_yara_enabled": bool(cfg.get("dynamic_memory_yara_enabled", True)),
         # Blank offsets fall through to the run profile's defaults inside the
         # orchestrator, which parses the text itself.

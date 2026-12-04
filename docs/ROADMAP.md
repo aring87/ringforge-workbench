@@ -536,9 +536,10 @@ what the old ones saw.
         bench.
       * **The guest comparisons prepared, 4 Dec:** shadows recorded in
         every run and never scored, as the Autoruns shadow was: ETW beside
-        Procmon and Sysmon, pktmon beside dumpcap, and the native reader on
-        the same capture. `compare_backend_shadows.py` rescores each run
-        with any shadow swapped in. ProcDump is the one not shadowed yet.
+        Procmon and Sysmon, pktmon beside dumpcap, the native reader on the
+        same capture, and the other dumper inside the same suspension.
+        `compare_backend_shadows.py` rescores each run with any shadow
+        swapped in.
         Next: the guest with the shadows set, and a sweep of both held-out
         corpora when the bench is free. HANDOFF, *Pick up here — 4 Dec, the
         guest comparisons prepared*.

@@ -400,10 +400,17 @@ class MemoryDumpSession:
         spawn_redump_seconds: int = DEFAULT_SPAWN_REDUMP_SECONDS,
         status_cb: StatusCallback = None,
         backend: str = DEFAULT_MEMORY_DUMP_BACKEND,
+        shadow_backend: str = "",
     ):
         self.output_dir = Path(output_dir)
         self.procdump_path = procdump_path
         self.backend = _backend(backend)
+        #: The other dumper, run on every dump inside the same suspension, for
+        #: measuring the switch; "" for none, and a shadow of the primary is none.
+        self.shadow_backend = _backend(shadow_backend) if shadow_backend else ""
+        if self.shadow_backend == self.backend:
+            self.shadow_backend = ""
+        self.shadow_error = ""
         self.dump_offsets = sorted(set(int(o) for o in (dump_offsets or [25]) if int(o) >= 0))
         #: 0 disables the second dump entirely; the spawn dump is unaffected.
         self.spawn_redump_seconds = max(0, int(spawn_redump_seconds))
@@ -479,6 +486,19 @@ class MemoryDumpSession:
                 return {"started": False, "error": self.error, "procdump_path": "",
                         "backend": self.backend}
 
+        # The shadow's own dumper. Unavailable, it costs only the shadow.
+        if self.shadow_backend == "native":
+            from dynamic_analysis.process_dump import native_dump_status
+            native = native_dump_status()
+            if not native.get("available"):
+                self.shadow_error = native.get("note") or "the native dumper is unavailable"
+        elif self.shadow_backend == "procdump":
+            self.procdump = find_procdump(self.procdump_path)
+            if self.procdump is None:
+                self.shadow_error = "procdump not found"
+        if self.shadow_error:
+            self.shadow_backend = ""
+
         if not is_elevated():
             self.error = "not running as Administrator"
             return {
@@ -517,6 +537,8 @@ class MemoryDumpSession:
             "backend": self.backend,
             "dump_offsets": list(self.dump_offsets),
             "spawn_redump_seconds": self.spawn_redump_seconds,
+            "shadow_backend": self.shadow_backend,
+            "shadow_error": self.shadow_error,
         }
 
     def set_root_pid(self, pid: int) -> None:
@@ -633,6 +655,7 @@ class MemoryDumpSession:
             "error": self.error,
             "procdump_path": str(self.procdump) if self.procdump else "",
             "backend": self.backend,
+            "shadow_backend": self.shadow_backend,
             "root_pid": self._root_pid,
             "descendants_alive_at_end": alive,
             "root_alive_at_end": self._pid_alive(self._root_pid),
@@ -1492,21 +1515,38 @@ class MemoryDumpSession:
             "error": "",
             "backend": self.backend,
         }
-        tool = "the native dumper" if self.backend == "native" else "procdump"
-        if self.backend == "native":
+        # Suspended for the dump, and resumed in the finally below whatever
+        # happens. A leaked suspension would freeze the sample for the rest of
+        # the run, which is worse than any dump failure it could prevent.
+        suspended = self._suspend(pid)
+        record["suspended"] = suspended
+        try:
+            self._run_dumper(self.backend, pid, out_path, record)
+            # **The shadow, inside the same suspension** (measurement only,
+            # `shadow_backend`): the other dumper sees the same frozen memory,
+            # so the two images can be compared region for region rather than
+            # a moment apart. The price is a freeze twice as long, which is why
+            # it is a setting for a measurement sweep and nothing more.
+            if self.shadow_backend:
+                shadow_path = out_path.with_name(f"{out_path.stem}.{self.shadow_backend}.dmp")
+                record["shadow"] = self._run_dumper(self.shadow_backend, pid, shadow_path, {
+                    "path": str(shadow_path), "size": 0, "sha256": "", "success": False,
+                    "returncode": None, "duration_seconds": 0, "error": "", "backend": self.shadow_backend})
+        finally:
+            if suspended:
+                self._resume(pid)
+        return record
+
+    def _run_dumper(self, backend: str, pid: int, out_path: Path, record: dict[str, Any]) -> dict[str, Any]:
+        """One dumper, one image, into `record`; the process already suspended."""
+        tool = "the native dumper" if backend == "native" else "procdump"
+        if backend == "native":
             from dynamic_analysis.process_dump import dump_command
             command = dump_command(pid, out_path)
         else:
             command = [str(self.procdump), "-accepteula", "-ma", str(pid), str(out_path)]
 
         started = time.monotonic()
-
-        # Suspended for the dump, and resumed in the finally below whatever
-        # happens. A leaked suspension would freeze the sample for the rest of
-        # the run, which is worse than any dump failure it could prevent.
-        suspended = self._suspend(pid)
-        record["suspended"] = suspended
-
         try:
             # Bytes, not text: ProcDump emits UTF-16 and the locale codec
             # mangles it. Decoded explicitly below.
@@ -1527,13 +1567,10 @@ class MemoryDumpSession:
             record["error"] = str(error)
             record["duration_seconds"] = int(time.monotonic() - started)
             return record
-        finally:
-            if suspended:
-                self._resume(pid)
 
         record["duration_seconds"] = int(time.monotonic() - started)
 
-        if self.backend == "native":
+        if backend == "native":
             # The child prints one JSON line. Its error is the reason worth
             # keeping (`OpenProcess failed: win32 error 5 ...`), and whether the
             # target was WOW64 is recorded beside the dump it describes.

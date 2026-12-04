@@ -807,6 +807,114 @@ def measure_network_shadow(primary_pcap: Path, primary_parser: str, shadow_parse
     return result
 
 
+def _spans(ranges: list[tuple[int, int, int]]) -> set[tuple[int, int]]:
+    """Memory ranges merged where they touch.
+
+    `MiniDumpWriteDump` cuts contiguous memory at different places from one
+    call to the next: two native dumps of the same suspended Python on 4 Dec
+    held the same 17,293,312 bytes in range lists 13 and 4 entries apart. What
+    a dump covers is the union, so that is what is compared."""
+    spans: list[list[int]] = []
+    for va, _, size in sorted((int(r[0]), 0, int(r[2])) for r in ranges):
+        if spans and va <= spans[-1][0] + spans[-1][1]:
+            spans[-1][1] = max(spans[-1][1], va + size - spans[-1][0])
+        else:
+            spans.append([va, size])
+    return {(va, size) for va, size in spans}
+
+
+def _compare_dump_pair(primary: Path, shadow: Path) -> dict[str, Any]:
+    """Two images of one frozen process, read as the pipeline reads them."""
+    from dynamic_analysis import minidump
+
+    def read(path: Path) -> tuple[set[str], set[tuple[int, int]], int]:
+        dump = minidump.parse(path)
+        modules = {str(m.get("path", "")).lower() for m in dump.modules()}
+        ranges = _spans(dump.memory_ranges())
+        return modules, ranges, sum(size for _, size in ranges)
+
+    p_modules, p_ranges, p_bytes = read(primary)
+    s_modules, s_ranges, s_bytes = read(shadow)
+    return {"modules_equal": p_modules == s_modules, "ranges_equal": p_ranges == s_ranges,
+            "modules_only_primary": len(p_modules - s_modules), "modules_only_shadow": len(s_modules - p_modules),
+            "ranges_only_primary": len(p_ranges - s_ranges), "ranges_only_shadow": len(s_ranges - p_ranges),
+            "memory_bytes": [p_bytes, s_bytes]}
+
+
+def measure_memory_shadow(memory_dump_result: dict[str, Any], crash_dumps: list[dict[str, Any]], *,
+                          carve: bool, integrity: bool, integrity_budget: float, yara: bool,
+                          sample_path: Path, rules_dir: str | None, yara_timeout: int,
+                          carve_hosts: set[int], memory_dir: Path, status_cb=None) -> dict[str, Any]:
+    """The shadow dumper's images, read the way the run read the primary's.
+
+    **Measurement only.** Each dump the session took has the other dumper's
+    image beside it, taken inside the same suspension (`shadow_backend`).
+    Every pair is compared module for module and range for range, and the
+    shadow images -- with the run's own crash dumps, which do not depend on
+    the dumper -- go through the same carve, module-integrity and YARA
+    passes. Their summaries are kept whole as `*.shadow.json` for the host's
+    rescore. Nothing here feeds the score.
+    """
+    _emit(status_cb, "Reading the memory dump shadow...")
+    pairs = [(d, d["shadow"]) for d in memory_dump_result.get("dumps", []) or []
+             if isinstance(d, dict) and isinstance(d.get("shadow"), dict)]
+    shadow_records = [{**{k: v for k, v in d.items() if k != "shadow"}, **s} for d, s in pairs if s.get("success")]
+    result: dict[str, Any] = {
+        "backend": (memory_dump_result.get("shadow_backend") or ""),
+        "dumps_attempted": len(pairs),
+        "dumps_succeeded": len(shadow_records),
+        "only_primary_succeeded": sum(1 for d, s in pairs if d.get("success") and not s.get("success")),
+        "only_shadow_succeeded": sum(1 for d, s in pairs if s.get("success") and not d.get("success")),
+        "shadow_errors": [str(s.get("error", ""))[:200] for _, s in pairs if s.get("error")][:10],
+        "seconds": [sum(int(d.get("duration_seconds") or 0) for d, _ in pairs),
+                    sum(int(s.get("duration_seconds") or 0) for _, s in pairs)],
+    }
+    compared, different = 0, []
+    for primary, shadow in pairs:
+        if not (primary.get("success") and shadow.get("success")):
+            continue
+        try:
+            pair = _compare_dump_pair(Path(primary["path"]), Path(shadow["path"]))
+        except Exception as error:      # an unreadable image is a finding, not a crash
+            pair = {"error": f"{type(error).__name__}: {error}"}
+        compared += 1
+        if pair.get("error") or not (pair["modules_equal"] and pair["ranges_equal"]):
+            different.append({"name": primary.get("name"), "pid": primary.get("pid"),
+                              "offset": primary.get("offset_seconds"), **pair})
+    result["pairs_compared"] = compared
+    result["pairs_different"] = different[:20]
+    result["pairs_different_count"] = len(different)
+
+    scannable = shadow_records + list(crash_dumps)
+    passes: list[tuple[str, Any]] = []
+    if carve and scannable:
+        passes.append(("pe_carve", lambda: summarize_pe_carve(carve_dumps(
+            dump_records=scannable, output_dir=memory_dir / "carved.shadow", status_cb=status_cb,
+            host_pids=carve_hosts))))
+    if integrity and scannable:
+        def integrity_pass():
+            assessed, budget = assess_module_dumps(scannable, integrity_budget, analyze=analyze_module_integrity,
+                                                   emit=lambda message: _emit(status_cb, message))
+            summary = summarize_module_integrity(assessed)
+            summary["budget"] = budget
+            return summary
+        passes.append(("module_integrity", integrity_pass))
+    if yara and scannable:
+        passes.append(("memory_yara", lambda: summarize_memory_yara(scan_memory_dumps(
+            dump_records=scannable, sample_path=sample_path, rules_dir=rules_dir, timeout=yara_timeout,
+            status_cb=status_cb))))
+    for name, run in passes:
+        try:
+            summary = run()
+            write_json(memory_dir / f"{name}_summary.shadow.json", summary)
+            result[name] = {"counts": summary.get("counts", {}),
+                            "memory_only_rules": summary.get("memory_only_rules")}
+        except Exception as error:      # a shadow must never cost the run
+            result[name] = {"error": f"{type(error).__name__}: {error}"}
+            _emit(status_cb, f"Memory shadow {name} not read: {error}")
+    return result
+
+
 def measure_sysmon_shadow(kernel_etl: Path, provider_etl: Path | None, *, sample_pid: int | None,
                           sample_name: str, out_dir: Path, status_cb=None) -> dict[str, Any]:
     """The ETW Sysmon shadow, summarised the way the run summarised Sysmon's.
@@ -2838,6 +2946,13 @@ def run_dynamic_analysis(
     if memory_dump_backend not in MEMORY_DUMP_BACKENDS:
         raise ValueError(f"memory_dump_backend must be one of {MEMORY_DUMP_BACKENDS}, "
                          f"not {memory_dump_backend!r}")
+    # Measurement only (`measure_memory_shadow`): the other dumper on every
+    # dump, inside the same suspension; "" for none.
+    memory_dump_shadow_backend = str(config.get("memory_dump_shadow_backend") or "").lower()
+    if memory_dump_shadow_backend and memory_dump_shadow_backend not in MEMORY_DUMP_BACKENDS:
+        raise ValueError(f"memory_dump_shadow_backend must be one of {MEMORY_DUMP_BACKENDS}, "
+                         f"not {memory_dump_shadow_backend!r}")
+    memory_shadow_result: dict[str, Any] = {}
     memory_dumps_json = paths["memory"] / "memory_dumps.json"
 
     # Offsets are seconds after the sample launches.
@@ -3339,8 +3454,11 @@ def run_dynamic_analysis(
                     spawn_redump_seconds=memory_spawn_redump_seconds,
                     status_cb=status_cb,
                     backend=memory_dump_backend,
+                    shadow_backend=memory_dump_shadow_backend,
                 )
                 memory_start_result = memory_session.start()
+                if memory_start_result.get("shadow_error"):
+                    _emit(status_cb, f"Memory dump shadow off: {memory_start_result['shadow_error']}")
                 if not memory_start_result.get("started"):
                     _emit(
                         status_cb,
@@ -4265,6 +4383,21 @@ def run_dynamic_analysis(
                         "The dumps are kept and can be scanned manually.",
                     )
 
+            # Measurement only, after the primary's own passes.
+            if memory_dump_enabled and memory_dump_result.get("shadow_backend"):
+                launch = (observation or {}).get("launch", {}) or {}
+                memory_shadow_result = measure_memory_shadow(
+                    memory_dump_result,
+                    [d for d in (crash_dump_result.get("dumps", []) or [])
+                     if d.get("success") and d.get("attributed_to_sample")],
+                    carve=pe_carve_enabled, integrity=module_integrity_enabled,
+                    integrity_budget=module_integrity_budget,
+                    yara=memory_yara_enabled and bool(memory_yara_preflight.get("available")),
+                    sample_path=sample_path, rules_dir=yara_rules_dir or None, yara_timeout=memory_yara_timeout,
+                    carve_hosts=({int(launch["root_pid"])} if launch.get("hosted") and launch.get("root_pid")
+                                 else set()),
+                    memory_dir=paths["memory"], status_cb=status_cb)
+
     if autoruns_enabled and not cancelled:
         _emit(status_cb, "Snapshotting Autoruns entries (after)...")
         autoruns_after_status = _take_autoruns_snapshot(
@@ -4491,6 +4624,9 @@ def run_dynamic_analysis(
         # pktmon beside dumpcap, and the other parser on the primary capture:
         # the start, stop and a compact reading of each. Never scored.
         "network_shadow": network_shadow_result,
+        # The other dumper's images of the same frozen processes: pair by pair,
+        # and through the carve, integrity and YARA passes. Never scored.
+        "memory_shadow": memory_shadow_result,
         "sysmon_preflight": sysmon_preflight,
         "sysmon_collection": sysmon_status_result,
         "sysmon_summary": sysmon_summary,
