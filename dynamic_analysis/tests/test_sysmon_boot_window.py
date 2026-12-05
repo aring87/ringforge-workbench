@@ -435,5 +435,174 @@ class PayloadActivity(unittest.TestCase):
         self.assertEqual(activity["counts"], {})
 
 
+class CollectFromTraces(unittest.TestCase):
+    """Step 5: the boot window from an ETW logon capture's own traces.
+
+    The events are Sysmon-shaped (`etw_sysmon` writes them, tested there), so
+    these check what is new: the window, the ordering the gate promises, and
+    what the traces say they cannot see.
+    """
+
+    def setUp(self):
+        self.events = [
+            _create(4100, "C:\\Windows\\System32\\svchost.exe", 700, 200),
+            _create(5200, PAYLOAD, 4100, 292),
+            _create(5300, "C:\\Windows\\System32\\cmd.exe", 5200, 293),
+            _event(22, {"ProcessId": "5300", "QueryName": "c2.example",
+                        "QueryResults": "1.2.3.4"}, 296, name="DnsQuery"),
+            _event(13, {"ProcessId": "5200", "TargetObject": "HKU\\S-1-5-21-1\\...\\Run\\Updater",
+                        "Details": ""}, 295, name="RegistrySetValue"),
+        ]
+        self.manifest = {"backend": "etw", "boot_utc": "2026-08-31T21:30:00Z",
+                         "ready_seconds_after_boot": 180}
+        self.converted = []
+
+    def convert(self, kernel, provider):
+        self.converted.append((kernel, provider))
+        return self.events, {"kernel_events": 1000}
+
+    def read(self, tmp, *, provider=True, image="PlatformRuntime.exe", manifest=None):
+        kernel = Path(tmp) / "logon_capture.etl"
+        kernel.write_bytes(b"k")
+        providers = Path(tmp) / "logon_providers.etl"
+        if provider:
+            providers.write_bytes(b"p")
+        return sysmon_collector.collect_from_traces(
+            kernel, providers, image, manifest or self.manifest, convert=self.convert)
+
+    def test_the_payload_its_tree_and_its_dns_come_from_the_traces(self):
+        with TemporaryDirectory() as tmp:
+            events, summary, status = self.read(tmp)
+            kernel, provider = self.converted[0]
+            self.assertEqual(provider, Path(tmp) / "logon_providers.etl")
+
+        self.assertTrue(status["success"])
+        self.assertEqual(status["source"], "etw")
+        self.assertEqual(status["window"], "logon capture")
+        self.assertTrue(status["payload"]["seen"])
+        self.assertEqual(status["payload"]["seconds_after_boot"], 292)
+        self.assertTrue(status["lineage_resolved"])
+        activity = status["payload_activity"]
+        self.assertIn("c2.example -> 1.2.3.4", activity["dns_queries"])
+        self.assertEqual(len(activity["processes_created"]), 2)
+        self.assertEqual(len(events), 5)
+        self.assertIn("c2.example", summary["dns_queries"])
+
+    def test_the_gate_s_ordering_is_checked_from_the_capture_s_own_times(self):
+        with TemporaryDirectory() as tmp:
+            _events, _summary, status = self.read(tmp)
+        self.assertEqual(status["ordering"], {"ready_seconds_after_boot": 180,
+                                              "payload_seconds_after_boot": 292, "holds": True})
+
+        late = dict(self.manifest, ready_seconds_after_boot=300)
+        with TemporaryDirectory() as tmp:
+            _events, _summary, status = self.read(tmp, manifest=late)
+        self.assertFalse(status["ordering"]["holds"])
+
+    def test_the_window_starts_with_the_trace_and_says_so(self):
+        with TemporaryDirectory() as tmp:
+            _events, _summary, status = self.read(tmp)
+
+        self.assertEqual(status["coverage"]["gap_seconds"], 200)
+        self.assertIn("began 200s after boot", status["coverage"]["note"])
+
+    def test_what_no_trace_carries_is_said_rather_than_empty(self):
+        with TemporaryDirectory() as tmp:
+            _events, _summary, status = self.read(tmp)
+
+        self.assertEqual(set(status["not_collected"]), {"named_pipes", "registry_value_data"})
+        self.assertFalse(status["reads_covered"])
+        self.assertIn("logon_capture.csv", status["reads_note"])
+
+    def test_no_provider_trace_means_no_dns_and_says_so(self):
+        with TemporaryDirectory() as tmp:
+            _events, _summary, status = self.read(tmp, provider=False)
+
+        self.assertIsNone(self.converted[0][1])
+        self.assertIn("no DNS queries", status["provider_note"])
+        self.assertTrue(status["success"])
+
+    def test_a_payload_that_never_started_is_not_an_empty_payload(self):
+        with TemporaryDirectory() as tmp:
+            _events, _summary, status = self.read(tmp, image="NotThere.exe")
+
+        self.assertFalse(status["payload"]["seen"])
+        self.assertFalse(status["lineage_resolved"])
+        self.assertIn("started inside the capture", status["lineage_note"])
+        self.assertIsNone(status["ordering"]["holds"])
+
+    def test_a_missing_kernel_trace_is_an_error_not_a_quiet_window(self):
+        with TemporaryDirectory() as tmp:
+            _events, _summary, status = sysmon_collector.collect_from_traces(
+                Path(tmp) / "absent.etl", None, "x.exe", self.manifest, convert=self.convert)
+
+        self.assertFalse(status["success"])
+        self.assertIn("no kernel trace", status["error"])
+        self.assertEqual(self.converted, [])
+
+    def test_a_conversion_that_fails_is_reported(self):
+        def broken(_kernel, _provider):
+            raise RuntimeError("TDH could not decode")
+
+        with TemporaryDirectory() as tmp:
+            kernel = Path(tmp) / "logon_capture.etl"
+            kernel.write_bytes(b"k")
+            _events, _summary, status = sysmon_collector.collect_from_traces(
+                kernel, None, "x.exe", self.manifest, convert=broken)
+
+        self.assertFalse(status["success"])
+        self.assertIn("TDH could not decode", status["error"])
+
+
+class SinceBootScriptFromTrace(unittest.TestCase):
+    """`sysmon_since_boot.py --from-trace`: the same file, with no Sysmon."""
+
+    def load(self):
+        import importlib.util
+
+        path = Path(__file__).resolve().parents[2] / "scripts" / "sysmon_since_boot.py"
+        spec = importlib.util.spec_from_file_location("sysmon_since_boot_script", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+
+    def test_it_writes_sysmon_boot_json_without_asking_for_sysmon(self):
+        from unittest import mock
+
+        script = self.load()
+        status = {"success": True, "source": "etw", "boot_time": {"since_utc": BOOT_UTC},
+                  "payload": {}, "not_collected": {"named_pipes": "none"}}
+        with TemporaryDirectory() as tmp:
+            (Path(tmp) / "logon_capture.json").write_text(
+                json.dumps({"backend": "etw", "backing_file": str(Path(tmp) / "logon_capture.etl")}),
+                encoding="utf-8")
+            with mock.patch.object(script, "collect_from_traces",
+                                   return_value=([], {"counts": {}}, status)) as collect, \
+                 mock.patch.object(script, "sysmon_status",
+                                   side_effect=AssertionError("Sysmon was asked")), \
+                 mock.patch("builtins.print"):
+                code = script.main(["--out", tmp, "--image", "PlatformRuntime.exe", "--from-trace"])
+            written = json.loads((Path(tmp) / "sysmon_boot.json").read_text(encoding="utf-8"))
+
+        self.assertEqual(code, 0)
+        self.assertEqual(written["status"]["source"], "etw")
+        args = collect.call_args.args
+        self.assertEqual(Path(args[0]).name, "logon_capture.etl")
+        self.assertEqual(Path(args[1]).name, "logon_providers.etl")
+        self.assertEqual(args[2], "PlatformRuntime.exe")
+
+    def test_a_procmon_capture_is_refused(self):
+        from unittest import mock
+
+        script = self.load()
+        with TemporaryDirectory() as tmp:
+            (Path(tmp) / "logon_capture.json").write_text(json.dumps({"backend": "procmon"}),
+                                                           encoding="utf-8")
+            with mock.patch("sys.stderr"):
+                code = script.main(["--out", tmp, "--image", "x.exe", "--from-trace"])
+
+        self.assertEqual(code, 2)
+
+
 if __name__ == "__main__":
     unittest.main()

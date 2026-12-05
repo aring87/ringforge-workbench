@@ -135,7 +135,9 @@ analysis guest. Either way it needs the workbench elevated.
 The logon capture can skip Procmon the same way: arm it with
 `scripts\logon_capture.py --arm --backend etw ...` and leave out `--procmon`.
 It records the gated logon as a kernel trace and writes the same
-`logon_capture.csv`, so `--analyse` reads it unchanged.
+`logon_capture.csv`, so `--analyse` reads it unchanged. It also records the
+provider trace, so `scripts\sysmon_since_boot.py --from-trace` reads the
+payload's boot window from it with no Sysmon installed.
 
 **Sysmon can be skipped too, by choice for now, in part.** With
 `"dynamic_sysmon_backend": "etw"`, the run records the same kernel trace plus

@@ -1467,3 +1467,115 @@ def collect_since_boot(
         )
 
     return events, summarize_sysmon_events(events, descendant_pids=descendants), status
+
+
+#: What a boot window read from the traces has no event for. Said in every
+#: result, so an empty list is not read as "the payload did none of it".
+TRACE_NOT_COLLECTED = {
+    "named_pipes": "Sysmon's 17/18: the kernel trace logged no named-pipe open on 4 Dec",
+    "registry_value_data": "Sysmon's 13 Details: no trace carries the value written",
+}
+
+
+def collect_from_traces(
+    kernel_etl: str | Path,
+    provider_etl: str | Path | None,
+    image_name: str,
+    capture_manifest: dict[str, Any],
+    convert=None,
+) -> tuple[list[dict[str, Any]], dict[str, Any], dict[str, Any]]:
+    """`collect_since_boot`, read from an ETW logon capture instead of Sysmon.
+
+    ROADMAP Step 5: the logon capture's own kernel trace and provider trace,
+    made into Sysmon's events by `etw_sysmon` (the run's Sysmon stand-in), then
+    the same lineage, payload, activity and summary. The result has the same
+    shape, so `sysmon_since_boot.py` prints and writes it the same way.
+
+    **The window differs, and is said.** Sysmon's channel runs from its own
+    start at boot; the trace runs from the capture's start, a few minutes after
+    boot, to the end of its window. What closes the gap is the gate: no logon
+    happened until the capture signalled. So the claim checked here is the
+    gate's -- the payload's first process start against the capture's ready
+    time, both from the capture's own manifest -- and `ordering.holds` says it.
+
+    **Reads** are in `logon_capture.csv`, which the same trace wrote; this
+    result has none, as Sysmon's has none. Pipes and registry value data are
+    not in any trace (`TRACE_NOT_COLLECTED`).
+    """
+    status: dict[str, Any] = {"success": False, "error": "", "diagnosis": "", "source": "etw"}
+    since_utc = str(capture_manifest.get("boot_utc") or "")
+    status["boot_time"] = {
+        "since_utc": since_utc,
+        "source": "the logon capture's manifest (tick count at capture)",
+        "note": "" if since_utc else "the capture recorded no boot time, so no offset can be given",
+    }
+    status["window"] = "logon capture"
+    status["reads_covered"] = False
+    status["reads_note"] = (
+        "No read events here, as in Sysmon's. The reads the trace saw are in "
+        "logon_capture.csv, through the capture's filter."
+    )
+    status["not_collected"] = dict(TRACE_NOT_COLLECTED)
+
+    kernel_etl = Path(kernel_etl)
+    if not kernel_etl.is_file():
+        status["error"] = f"no kernel trace at {kernel_etl}"
+        status["diagnosis"] = "Was this capture recorded with --backend etw?"
+        return [], summarize_sysmon_events([]), status
+    provider = Path(provider_etl) if provider_etl else None
+    if provider is None or not provider.is_file():
+        status["provider_note"] = ("No provider trace: no DNS queries, LSASS opens or WMI "
+                                   "bindings are in this window, and their absence means nothing.")
+        provider = None
+
+    if convert is None:
+        from dynamic_analysis.etw_sysmon import convert
+    try:
+        events, status["conversion"] = convert(kernel_etl, provider)
+    except Exception as error:  # noqa: BLE001 -- reported, as a failed Sysmon query is
+        status["error"] = f"{type(error).__name__} while converting the traces: {error}"
+        return [], summarize_sysmon_events([]), status
+
+    status["success"] = True
+    status["event_count"] = len(events)
+    status["first_event"] = events[0].get("timestamp", "") if events else ""
+    status["last_event"] = events[-1].get("timestamp", "") if events else ""
+    status["truncated"] = False
+
+    first = _parse_event_time(status["first_event"])
+    boot = _parse_event_time(since_utc)
+    gap = int((first - boot).total_seconds()) if first and boot else None
+    status["coverage"] = {
+        "first_event": status["first_event"],
+        "gap_seconds": gap,
+        "note": (f"The trace began {gap}s after boot; nothing before it was recorded. "
+                 "The gate held the logon until the capture was ready, so the "
+                 "payload's start is inside it if `ordering.holds`.") if gap is not None else "",
+    }
+
+    descendants = descendants_from_sysmon(events, image_name) if image_name else None
+    status["lineage_resolved"] = descendants is not None
+    status["payload"] = payload_appearance(events, image_name, since_utc)
+    status["payload_activity"] = payload_activity(events, descendants)
+
+    ready = capture_manifest.get("ready_seconds_after_boot")
+    started = status["payload"].get("seconds_after_boot")
+    status["ordering"] = {
+        "ready_seconds_after_boot": ready,
+        "payload_seconds_after_boot": started,
+        "holds": (started >= ready) if isinstance(ready, int) and isinstance(started, int) else None,
+    }
+
+    if not image_name:
+        status["lineage_note"] = (
+            "No payload image was given, so nothing is attributed and every "
+            "count in the summary is the whole machine's window."
+        )
+    elif descendants is None:
+        status["lineage_note"] = (
+            f"No process running {_image_basename(image_name)} started inside the "
+            "capture. Either the persistence did not fire, or it fired before the "
+            "capture was recording -- check the capture's ready time and the "
+            "persistence entry before concluding the payload is inert."
+        )
+    return events, summarize_sysmon_events(events, descendant_pids=descendants), status

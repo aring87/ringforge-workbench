@@ -548,6 +548,12 @@ what the old ones saw.
         with the kernel trace into the same `logon_capture.csv`. With that,
         nothing in RingForge has to run Procmon. It has no shadow, so its
         comparison is two gated logons of one snapshot, one per backend.
+      * **The logon's Sysmon read too, 5 Dec:** the ETW logon capture
+        records the provider trace as well, and `sysmon_since_boot.py
+        --from-trace` writes the same `sysmon_boot.json` from the two
+        traces. It checks the gate's ordering from the capture's own times,
+        and says what no trace carries: named pipes and registry value data.
+        With that, nothing in RingForge has to run Sysmon either.
 - [ ] Re-measure on the step 3 corpus, rules still frozen, and compare.
       * **Running from 3 Dec, 21:52** on the bench's `85fcbf5` baseline,
         Autorunsc shadowing every run: both held-out malware corpora, then

@@ -141,6 +141,10 @@ def seconds_since_boot() -> int | None:
 CAPTURE_BACKENDS = ("procmon", "etw")
 #: Its own session name, apart from a run's "RingForge Kernel Trace".
 LOGON_TRACE_NAME = "RingForge Logon Trace"
+#: The manifest providers beside it (`etw_session.SYSMON_PROVIDERS`), so the
+#: boot window needs no Sysmon either.
+LOGON_PROVIDER_TRACE_NAME = "RingForge Logon Providers"
+LOGON_PROVIDER_ETL = "logon_providers.etl"
 
 
 def build_capture_argv(
@@ -461,6 +465,21 @@ def _now() -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%S")
 
 
+def boot_utc(uptime: int | None = None) -> str:
+    """When this boot began, UTC, from the tick count: "" if it cannot be read.
+
+    Kept in an ETW capture's manifest so the boot window can be read from its
+    traces later, after a reboot or on another machine, when asking the
+    machine would give the wrong boot.
+    """
+    if uptime is None:
+        uptime = seconds_since_boot()
+    if uptime is None:
+        return ""
+    from datetime import datetime, timezone
+    return datetime.fromtimestamp(time.time() - uptime, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 def _wait_for_backing_file(backing: Path, timeout: int, sleep) -> bool:
     """Did Procmon actually start, or is it sitting on a dialog?
 
@@ -486,6 +505,7 @@ def run_capture(
     boot_log: Path = BOOT_LOG,
     backend: str = "procmon",
     trace_factory=None,
+    provider_factory=None,
 ) -> dict[str, Any]:
     """Start Procmon, hold it open for the window, then stop and export.
 
@@ -505,7 +525,14 @@ def run_capture(
     same config's filter (`etw_activity`), so the analysis reads it unchanged.
     The gate, the signal and the window are the same. A session is stopped in
     the `finally` whatever happened, since one left running writes until the
-    machine shuts down. `trace_factory` is for the tests.
+    machine shuts down.
+
+    Beside it runs the provider trace a run's Sysmon stand-in uses (DNS-Client,
+    Kernel-Audit-API-Calls, WMI-Activity), into `logon_providers.etl`, and the
+    manifest keeps the boot time: `sysmon_since_boot.py --from-trace` reads
+    the boot window from the two traces, so a logon needs no Sysmon either. A
+    provider trace that will not start costs its own events, not the capture.
+    `trace_factory` and `provider_factory` are for the tests.
     """
     if backend not in CAPTURE_BACKENDS:
         raise ValueError(f"backend must be one of {CAPTURE_BACKENDS}, not {backend!r}")
@@ -520,6 +547,7 @@ def run_capture(
     out.mkdir(parents=True, exist_ok=True)
 
     backing = out / ("logon_capture.etl" if backend == "etw" else "logon_capture.pml")
+    provider_etl = out / LOGON_PROVIDER_ETL
     csv_path = out / "logon_capture.csv"
     manifest_path = out / "logon_capture.json"
 
@@ -534,10 +562,11 @@ def run_capture(
     stage = "preflight"
     reason_recorded = False
     trace = None
+    providers = None
 
     try:
         if backend == "etw":
-            from dynamic_analysis.etw_session import KernelTrace
+            from dynamic_analysis.etw_session import KernelTrace, ProviderTrace
             # A previous boot's trace would make the existence check below
             # pass whether or not this session wrote anything.
             stage = "removing the previous trace"
@@ -556,6 +585,20 @@ def run_capture(
                                       f"{backing}; nothing would have been recorded")
                 reason_recorded = True
                 return manifest
+
+            # DNS, LSASS opens, thread contexts and WMI bindings, for the
+            # Sysmon-shaped boot window (`sysmon_since_boot.py --from-trace`).
+            # One that will not start costs only those events, never the capture.
+            stage = "starting the provider trace"
+            manifest["boot_utc"] = boot_utc()
+            manifest["provider_trace"] = str(provider_etl)
+            if provider_etl.exists():
+                provider_etl.unlink()
+            try:
+                providers = (provider_factory or ProviderTrace)(provider_etl, name=LOGON_PROVIDER_TRACE_NAME)
+                manifest["etw_provider_start"] = providers.start()
+            except Exception as error:  # noqa: BLE001 -- see above
+                manifest["etw_provider_start"] = {"started": False, "error": f"{type(error).__name__}: {error}"}
         else:
             preflight = check_blocking_prompts(backing, boot_log=boot_log)
             manifest["preflight"] = preflight
@@ -604,6 +647,13 @@ def run_capture(
 
         if backend == "etw":
             from dynamic_analysis import etw_activity
+            stage = "stopping the provider trace"
+            if providers is not None and providers.running:
+                try:
+                    manifest["etw_provider_stop"] = providers.stop()
+                except Exception as error:  # noqa: BLE001 -- costs only its own events
+                    manifest["etw_provider_stop"] = {"stopped": False, "error": str(error)}
+
             stage = "stopping the kernel trace"
             manifest["etw_stop"] = trace.stop()
 
@@ -623,11 +673,12 @@ def run_capture(
         manifest["reason"] = f"{type(error).__name__} while {stage}: {error}"
         reason_recorded = True
     finally:
-        if trace is not None and getattr(trace, "running", False):
-            try:
-                manifest["etw_stop"] = trace.stop()
-            except Exception as error:  # noqa: BLE001 -- the reason above is the one to keep
-                manifest["etw_stop"] = {"stopped": False, "error": str(error)}
+        for session, key in ((providers, "etw_provider_stop"), (trace, "etw_stop")):
+            if session is not None and getattr(session, "running", False):
+                try:
+                    manifest[key] = session.stop()
+                except Exception as error:  # noqa: BLE001 -- the reason above is the one to keep
+                    manifest[key] = {"stopped": False, "error": str(error)}
         manifest["ended_at"] = _now()
         if not reason_recorded:
             # Killed, not raised. `except Exception` never sees a

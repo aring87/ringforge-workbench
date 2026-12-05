@@ -709,29 +709,48 @@ class RealSessionTests(unittest.TestCase):
         # The whole capture, with the window spent doing what the logon
         # analysis looks for: a registry read and a dropped file.
         import csv
+        import subprocess
+        import sys
         import winreg
         from dynamic_analysis.logon_capture import run_capture
+        from dynamic_analysis.sysmon_collector import collect_from_traces
         from ringforge.resources import procmon_configs_dir
 
         folder = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, folder, True)
         drop = folder / "logon-drop.exe"
         key = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion"
+        tag = uuid.uuid4().hex[:8]
+        lookup = (f"import socket\ntry:\n    socket.getaddrinfo('logon-ringforge-{tag}.invalid', 80)\n"
+                  "except OSError:\n    pass\n")
 
         def window(_seconds):
             with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, key) as handle:
                 winreg.QueryValueEx(handle, "ProductName")
             drop.write_bytes(b"MZ" + b"\0" * 4094)
+            # A "payload" started inside the capture, resolving a name.
+            subprocess.run([sys.executable, "-c", lookup], capture_output=True, check=True)
 
         manifest = run_capture(
             folder, None, window_seconds=1,
             config_path=procmon_configs_dir() / "dynamic_registry_reads.pmc",
             sleep=window, boot_log=folder / "absent.pmb", backend="etw",
-            trace_factory=lambda etl, name: es.KernelTrace(
-                etl, name="RingForge test logon " + uuid.uuid4().hex[:8]),
+            trace_factory=lambda etl, name: es.KernelTrace(etl, name="RingForge test logon " + tag),
+            provider_factory=lambda etl, name: es.ProviderTrace(etl, name="RingForge test logon providers " + tag),
         )
         self.assertTrue(manifest["completed"], manifest["reason"])
         self.assertEqual(manifest["etw_stop"]["events_lost"], 0)
+        self.assertTrue(manifest["etw_provider_start"]["started"], manifest["etw_provider_start"])
+
+        # The boot window, from the same two traces, with no Sysmon.
+        _events, _summary, status = collect_from_traces(
+            manifest["backing_file"], manifest["provider_trace"], "python.exe", manifest)
+        self.assertTrue(status["success"], status.get("error"))
+        self.assertTrue(status["payload"]["seen"])
+        self.assertTrue(status["lineage_resolved"])
+        self.assertTrue(any(f"logon-ringforge-{tag}.invalid" in query
+                            for query in status["payload_activity"]["dns_queries"]),
+                        status["payload_activity"]["dns_queries"])
         with open(folder / "logon_capture.csv", newline="", encoding="utf-8-sig") as handle:
             mine = [row for row in csv.DictReader(handle) if row["PID"] == str(os.getpid())]
         self.assertTrue(any(row["Operation"] == "RegQueryValue" and row["Path"].lower()

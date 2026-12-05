@@ -103,6 +103,9 @@
     .venv\Scripts\python.exe scripts\logon_capture.py --arm --gate-logon ^
         --out C:\logon-capture --procmon C:\...\tools\rf_trace64.exe --window 600
 
+  Or with no Procmon and no Sysmon: --backend etw in place of --procmon, and
+  sysmon_since_boot.py --from-trace afterwards (Step 5).
+
   Afterwards, the two numbers that decide whether the run counts:
 
     logon_capture.json   ready_seconds_after_boot
@@ -417,4 +420,6 @@ and it is the claim the last run could not make.
 
   .venv\Scripts\python.exe scripts\sysmon_since_boot.py --out C:\logon-capture --image <payload.exe>
   .venv\Scripts\python.exe scripts\logon_capture.py --analyse --out C:\logon-capture --image <payload.exe>
+
+An ETW capture (--backend etw) needs no Sysmon: add --from-trace to the first.
 "@

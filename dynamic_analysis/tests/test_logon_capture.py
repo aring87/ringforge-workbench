@@ -8,6 +8,8 @@ from unittest import mock
 from dynamic_analysis.logon_capture import (
     CAPTURE_BACKENDS,
     DEFAULT_WINDOW_SECONDS,
+    LOGON_PROVIDER_ETL,
+    LOGON_PROVIDER_TRACE_NAME,
     LOGON_TRACE_NAME,
     MAX_WINDOW_SECONDS,
     TASK_NAME,
@@ -318,12 +320,17 @@ class FakeTrace:
 class EtwBackendTests(unittest.TestCase):
     """Step 5: the kernel trace in Procmon's place, for the logon capture too."""
 
-    def capture(self, tmp, *, sleep=None, convert=None, **trace_kwargs):
+    def capture(self, tmp, *, sleep=None, convert=None, provider_error=None, **trace_kwargs):
         made = []
+        self.providers = []
 
         def factory(etl_path, name):
             made.append(FakeTrace(etl_path, name, **trace_kwargs))
             return made[-1]
+
+        def provider_factory(etl_path, name):
+            self.providers.append(FakeTrace(etl_path, name, start_error=provider_error))
+            return self.providers[-1]
 
         def write_csv(_etl, csv_path, _config):
             Path(csv_path).write_text("Process Name,Operation\n", encoding="utf-8")
@@ -335,10 +342,61 @@ class EtwBackendTests(unittest.TestCase):
             manifest = run_capture(
                 tmp, None, window_seconds=7, config_path=REGISTRY_READS_PMC,
                 sleep=sleep or (lambda _s: None), boot_log=Path(tmp) / "absent.pmb",
-                backend="etw", trace_factory=factory,
+                backend="etw", trace_factory=factory, provider_factory=provider_factory,
             )
         procmon.assert_not_called()
         return manifest, made, converted
+
+    def test_the_provider_trace_runs_beside_it_and_is_stopped(self) -> None:
+        # DNS and the rest of the Sysmon stand-in's providers, so the boot
+        # window can be read from this capture with no Sysmon.
+        with TemporaryDirectory() as tmp:
+            manifest, _made, _converted = self.capture(tmp)
+            provider_etl = Path(tmp) / LOGON_PROVIDER_ETL
+
+        self.assertTrue(manifest["completed"], manifest["reason"])
+        self.assertEqual(self.providers[0].name, LOGON_PROVIDER_TRACE_NAME)
+        self.assertEqual(self.providers[0].etl_path, provider_etl)
+        self.assertEqual(manifest["provider_trace"], str(provider_etl))
+        self.assertTrue(manifest["etw_provider_start"]["started"])
+        self.assertTrue(manifest["etw_provider_stop"]["stopped"])
+        self.assertEqual(self.providers[0].stops, 1)
+        # Kept so the window can be read after a reboot, when asking the
+        # machine would give the wrong boot.
+        self.assertRegex(manifest["boot_utc"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
+
+    def test_a_provider_trace_that_will_not_start_costs_only_itself(self) -> None:
+        from dynamic_analysis.etw_session import EtwSessionError
+
+        with TemporaryDirectory() as tmp:
+            manifest, made, _converted = self.capture(
+                tmp, provider_error=EtwSessionError("no provider could be enabled"))
+
+        self.assertTrue(manifest["completed"], manifest["reason"])
+        self.assertFalse(manifest["etw_provider_start"]["started"])
+        self.assertIn("no provider could be enabled", manifest["etw_provider_start"]["error"])
+        self.assertNotIn("etw_provider_stop", manifest)
+        self.assertEqual(made[0].stops, 1)
+
+    def test_a_killed_capture_stops_both_traces(self) -> None:
+        def killed(_seconds):
+            raise KeyboardInterrupt
+
+        with TemporaryDirectory() as tmp:
+            with self.assertRaises(KeyboardInterrupt):
+                self.capture(tmp, sleep=killed)
+            written = json.loads((Path(tmp) / "logon_capture.json").read_text(encoding="utf-8"))
+
+        self.assertTrue(written["etw_provider_stop"]["stopped"])
+        self.assertTrue(written["etw_stop"]["stopped"])
+        self.assertEqual(self.providers[0].stops, 1)
+
+    def test_a_trace_with_no_file_starts_no_provider_trace(self) -> None:
+        with TemporaryDirectory() as tmp:
+            manifest, _made, _converted = self.capture(tmp, writes=False)
+
+        self.assertFalse(manifest["completed"])
+        self.assertEqual(self.providers, [])
 
     def test_it_records_with_the_kernel_trace_and_writes_the_same_csv(self) -> None:
         # The analysis reads `logon_capture.csv` whoever recorded it, so the
