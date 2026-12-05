@@ -3887,6 +3887,8 @@ The ETW logon capture of 4 Dec had none of it without Sysmon installed.
   `Start-Process powershell -Verb RunAs -ArgumentList '-NoProfile
   -ExecutionPolicy Bypass -File
   "G:\ringforge-artifacts\step5-elevated-tests-20261204\run_elevated_tests.ps1"'`.
+* Fast suite: 2,678 passed, 9 skipped (the three elevated tests and the six
+  reference-case ones).
 
 **Next.**
 1. That elevated run.
