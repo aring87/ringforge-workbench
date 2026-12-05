@@ -690,6 +690,42 @@ class RealSessionTests(unittest.TestCase):
         queries = [e for e in events if e["event_id"] == 22 and e["data"]["ProcessId"] == me]
         self.assertTrue(any(tag in q["data"]["QueryName"] for q in queries), [q["data"] for q in queries])
 
+    @unittest.skipUnless(_elevated(), "needs Administrator, as the logon task does")
+    def test_elevated_a_logon_capture_on_etw_writes_procmons_csv(self):
+        # The whole capture, with the window spent doing what the logon
+        # analysis looks for: a registry read and a dropped file.
+        import csv
+        import winreg
+        from dynamic_analysis.logon_capture import run_capture
+        from ringforge.resources import procmon_configs_dir
+
+        folder = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, folder, True)
+        drop = folder / "logon-drop.exe"
+        key = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion"
+
+        def window(_seconds):
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, key) as handle:
+                winreg.QueryValueEx(handle, "ProductName")
+            drop.write_bytes(b"MZ" + b"\0" * 4094)
+
+        manifest = run_capture(
+            folder, None, window_seconds=1,
+            config_path=procmon_configs_dir() / "dynamic_registry_reads.pmc",
+            sleep=window, boot_log=folder / "absent.pmb", backend="etw",
+            trace_factory=lambda etl, name: es.KernelTrace(
+                etl, name="RingForge test logon " + uuid.uuid4().hex[:8]),
+        )
+        self.assertTrue(manifest["completed"], manifest["reason"])
+        self.assertEqual(manifest["etw_stop"]["events_lost"], 0)
+        with open(folder / "logon_capture.csv", newline="", encoding="utf-8-sig") as handle:
+            mine = [row for row in csv.DictReader(handle) if row["PID"] == str(os.getpid())]
+        self.assertTrue(any(row["Operation"] == "RegQueryValue" and row["Path"].lower()
+                            == r"hklm\software\microsoft\windows nt\currentversion\productname"
+                            for row in mine), [r["Path"] for r in mine if r["Operation"].startswith("Reg")][:20])
+        self.assertTrue(any(row["Operation"] == "CreateFile" and row["Path"].lower() == str(drop).lower()
+                            for row in mine))
+
 
 if __name__ == "__main__":
     unittest.main()

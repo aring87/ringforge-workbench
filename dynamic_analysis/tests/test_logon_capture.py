@@ -6,10 +6,13 @@ from tempfile import TemporaryDirectory
 from unittest import mock
 
 from dynamic_analysis.logon_capture import (
+    CAPTURE_BACKENDS,
     DEFAULT_WINDOW_SECONDS,
+    LOGON_TRACE_NAME,
     MAX_WINDOW_SECONDS,
     TASK_NAME,
     MAX_TR_LENGTH,
+    arm,
     build_arm_argv,
     build_capture_argv,
     build_disarm_argv,
@@ -283,6 +286,208 @@ class ManifestTests(unittest.TestCase):
         # `ce0d08be...` started its payload 2 seconds after the logon, persisted
         # 12 seconds later, and beaconed on roughly 18 seconds.
         self.assertGreaterEqual(DEFAULT_WINDOW_SECONDS, 60)
+
+
+class FakeTrace:
+    """Stands in for `etw_session.KernelTrace`: writes its file on start, if told to."""
+
+    def __init__(self, etl_path, name="", *, writes=True, start_error=None):
+        self.etl_path = Path(etl_path)
+        self.name = name
+        self.writes = writes
+        self.start_error = start_error
+        self.running = False
+        self.stops = 0
+
+    def start(self):
+        if self.start_error:
+            raise self.start_error
+        if self.writes:
+            self.etl_path.write_bytes(b"e" * 8192)
+        self.running = True
+        return {"started": True, "session": self.name}
+
+    def stop(self):
+        if not self.running:
+            return {"stopped": False, "note": "the trace was not running"}
+        self.running = False
+        self.stops += 1
+        return {"stopped": True}
+
+
+class EtwBackendTests(unittest.TestCase):
+    """Step 5: the kernel trace in Procmon's place, for the logon capture too."""
+
+    def capture(self, tmp, *, sleep=None, convert=None, **trace_kwargs):
+        made = []
+
+        def factory(etl_path, name):
+            made.append(FakeTrace(etl_path, name, **trace_kwargs))
+            return made[-1]
+
+        def write_csv(_etl, csv_path, _config):
+            Path(csv_path).write_text("Process Name,Operation\n", encoding="utf-8")
+            return {"rows_kept": 0}
+
+        with mock.patch("dynamic_analysis.procmon_runner.start_procmon_capture") as procmon, \
+             mock.patch("dynamic_analysis.etw_activity.etl_to_procmon_csv",
+                        side_effect=convert or write_csv) as converted:
+            manifest = run_capture(
+                tmp, None, window_seconds=7, config_path=REGISTRY_READS_PMC,
+                sleep=sleep or (lambda _s: None), boot_log=Path(tmp) / "absent.pmb",
+                backend="etw", trace_factory=factory,
+            )
+        procmon.assert_not_called()
+        return manifest, made, converted
+
+    def test_it_records_with_the_kernel_trace_and_writes_the_same_csv(self) -> None:
+        # The analysis reads `logon_capture.csv` whoever recorded it, so the
+        # trace is converted through the same .pmc filter Procmon would use.
+        slept = []
+        with TemporaryDirectory() as tmp:
+            manifest, made, converted = self.capture(tmp, sleep=slept.append)
+            etl = Path(tmp) / "logon_capture.etl"
+            csv_path = Path(tmp) / "logon_capture.csv"
+
+            self.assertTrue(manifest["completed"], manifest["reason"])
+            self.assertEqual(manifest["backend"], "etw")
+            self.assertEqual(manifest["backing_file"], str(etl))
+            self.assertEqual(manifest["backing_file_bytes"], 8192)
+            self.assertGreater(manifest["csv_bytes"], 0)
+            converted.assert_called_once_with(etl, csv_path, REGISTRY_READS_PMC)
+            self.assertEqual(manifest["etw_conversion"], {"rows_kept": 0})
+
+        self.assertEqual(slept, [7])
+        self.assertEqual(made[0].name, LOGON_TRACE_NAME)
+        self.assertEqual(made[0].stops, 1)
+        self.assertTrue(manifest["etw_stop"]["stopped"])
+
+    def test_a_trace_that_writes_no_file_fails_fast_and_is_stopped(self) -> None:
+        # Its own version of Procmon's no-backing-file check: a session that
+        # reports started but has no file would record nothing for the window.
+        slept = []
+        with TemporaryDirectory() as tmp:
+            manifest, made, converted = self.capture(tmp, sleep=slept.append, writes=False)
+
+        self.assertFalse(manifest["completed"])
+        self.assertIn("wrote no file", manifest["reason"])
+        self.assertEqual(slept, [])
+        converted.assert_not_called()
+        # Left running it would write until the machine shut down.
+        self.assertEqual(made[0].stops, 1)
+        self.assertFalse(made[0].running)
+
+    def test_a_previous_boots_trace_cannot_pass_for_this_one(self) -> None:
+        with TemporaryDirectory() as tmp:
+            (Path(tmp) / "logon_capture.etl").write_bytes(b"old" * 100)
+            manifest, _made, _converted = self.capture(tmp, writes=False)
+
+        self.assertTrue(manifest["removed_previous_trace"])
+        self.assertFalse(manifest["completed"])
+        self.assertIn("wrote no file", manifest["reason"])
+
+    def test_a_start_that_fails_says_why(self) -> None:
+        from dynamic_analysis.etw_session import EtwSessionError
+
+        with TemporaryDirectory() as tmp:
+            manifest, made, _converted = self.capture(
+                tmp, start_error=EtwSessionError("the kernel trace did not start: access denied"))
+            written = json.loads((Path(tmp) / "logon_capture.json").read_text(encoding="utf-8"))
+
+        self.assertFalse(manifest["completed"])
+        self.assertIn("while starting the kernel trace", manifest["reason"])
+        self.assertIn("access denied", manifest["reason"])
+        self.assertEqual(written["reason"], manifest["reason"])
+        self.assertEqual(made[0].stops, 0)
+
+    def test_a_killed_capture_still_stops_the_trace_and_says_where(self) -> None:
+        def killed(_seconds):
+            raise KeyboardInterrupt
+
+        with TemporaryDirectory() as tmp:
+            with self.assertRaises(KeyboardInterrupt):
+                self.capture(tmp, sleep=killed)
+            written = json.loads((Path(tmp) / "logon_capture.json").read_text(encoding="utf-8"))
+
+        self.assertFalse(written["completed"])
+        self.assertEqual(written["reason"], "interrupted while capturing")
+        self.assertTrue(written["etw_stop"]["stopped"])
+
+    def test_a_failed_conversion_is_the_reason_not_a_crash(self) -> None:
+        with TemporaryDirectory() as tmp:
+            manifest, made, _converted = self.capture(
+                tmp, convert=RuntimeError("TDH could not decode the trace"))
+
+        self.assertFalse(manifest["completed"])
+        self.assertIn("while converting the trace into the CSV", manifest["reason"])
+        self.assertEqual(made[0].stops, 1)
+
+    def test_the_task_command_names_the_backend_and_needs_no_procmon(self) -> None:
+        argv = build_capture_argv("python.exe", "s.py", r"C:\out", None,
+                                  config_path=r"C:\reads.pmc", backend="etw")
+
+        self.assertEqual(argv[argv.index("--backend") + 1], "etw")
+        self.assertNotIn("--procmon", argv)
+        self.assertEqual(argv[argv.index("--config") + 1], r"C:\reads.pmc")
+
+    def test_the_procmon_command_is_unchanged(self) -> None:
+        argv = build_capture_argv("python.exe", "s.py", r"C:\out", r"C:\p.exe")
+
+        self.assertNotIn("--backend", argv)
+        self.assertEqual(argv[argv.index("--procmon") + 1], r"C:\p.exe")
+
+    def test_arming_with_etw_writes_a_shim_without_procmon(self) -> None:
+        with TemporaryDirectory() as tmp:
+            script = Path(tmp) / "logon_capture.py"
+            script.write_text("", encoding="utf-8")
+            with mock.patch("dynamic_analysis.logon_capture._run",
+                            return_value={"ok": True, "stdout": "", "stderr": ""}):
+                result = arm(tmp, None, config_path=REGISTRY_READS_PMC,
+                             script_path=script, backend="etw")
+            shim = (Path(tmp) / "run_capture.cmd").read_text(encoding="utf-8")
+
+        self.assertTrue(result["ok"])
+        self.assertIn("--backend etw", shim)
+        self.assertNotIn("--procmon", shim)
+
+    def test_an_unknown_backend_is_refused(self) -> None:
+        self.assertEqual(CAPTURE_BACKENDS, ("procmon", "etw"))
+        with TemporaryDirectory() as tmp:
+            with self.assertRaises(ValueError):
+                run_capture(tmp, None, backend="sysmon")
+            with self.assertRaises(ValueError):
+                arm(tmp, None, backend="sysmon")
+
+
+class ScriptBackendTests(unittest.TestCase):
+    """The guest entry point: `--backend etw` drops the `--procmon` requirement."""
+
+    def load(self):
+        import importlib.util
+
+        path = Path(__file__).resolve().parents[2] / "scripts" / "logon_capture.py"
+        spec = importlib.util.spec_from_file_location("logon_capture_script", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+
+    def test_etw_capture_runs_without_procmon(self) -> None:
+        script = self.load()
+        with TemporaryDirectory() as tmp, \
+                mock.patch.object(script, "run_capture",
+                                  return_value={"completed": True}) as run, \
+                mock.patch("builtins.print"):
+            code = script.main(["--capture", "--backend", "etw", "--out", tmp,
+                                "--config", str(REGISTRY_READS_PMC), "--window", "30"])
+
+        self.assertEqual(code, 0)
+        run.assert_called_once_with(tmp, None, 30, REGISTRY_READS_PMC, backend="etw")
+
+    def test_procmon_capture_still_needs_procmon(self) -> None:
+        script = self.load()
+        with TemporaryDirectory() as tmp, mock.patch("sys.stderr"):
+            with self.assertRaises(SystemExit):
+                script.main(["--capture", "--out", tmp])
 
 
 if __name__ == "__main__":

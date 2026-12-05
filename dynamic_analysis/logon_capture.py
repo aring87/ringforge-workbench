@@ -135,6 +135,14 @@ def seconds_since_boot() -> int | None:
         return None
 
 
+#: Who records the logon capture: Procmon, or the kernel trace turned into
+#: Procmon's CSV (`etw_activity`), as `dynamic_activity_backend` chooses for a
+#: run. Procmon until a guest comparison.
+CAPTURE_BACKENDS = ("procmon", "etw")
+#: Its own session name, apart from a run's "RingForge Kernel Trace".
+LOGON_TRACE_NAME = "RingForge Logon Trace"
+
+
 def build_capture_argv(
     python_exe: str | Path,
     script_path: str | Path,
@@ -142,16 +150,23 @@ def build_capture_argv(
     procmon_path: str | Path,
     window_seconds: int = DEFAULT_WINDOW_SECONDS,
     config_path: str | Path | None = None,
+    backend: str = "procmon",
 ) -> list[str]:
-    """The command the scheduled task runs. Pure, so the tests can read it."""
+    """The command the scheduled task runs. Pure, so the tests can read it.
+
+    With the ETW backend Procmon is not run, so no `--procmon` is needed; the
+    config is still passed, for its filter."""
     argv = [
         str(python_exe),
         str(script_path),
         "--capture",
         "--out", str(out_dir),
-        "--procmon", str(procmon_path),
-        "--window", str(int(window_seconds)),
     ]
+    if backend == "etw":
+        argv.extend(["--backend", "etw"])
+    if procmon_path:
+        argv.extend(["--procmon", str(procmon_path)])
+    argv.extend(["--window", str(int(window_seconds))])
     if config_path:
         argv.extend(["--config", str(config_path)])
     return argv
@@ -178,7 +193,8 @@ def write_capture_shim(out_dir: str | Path, capture_argv: list[str]) -> Path:
 def build_arm_argv(command: str, task_name: str = TASK_NAME) -> list[str]:
     """`schtasks /create` for an ONSTART task running as SYSTEM.
 
-    `/rl HIGHEST` because Procmon needs administrator to load its driver, and
+    `/rl HIGHEST` because Procmon needs administrator to load its driver (as a
+    kernel trace needs it to start), and
     `/ru SYSTEM` because the capture should exist before a user session does.
     `/f` so re-arming replaces rather than failing, which is what an operator
     re-running this actually means.
@@ -468,6 +484,8 @@ def run_capture(
     config_path: str | Path | None = None,
     sleep=time.sleep,
     boot_log: Path = BOOT_LOG,
+    backend: str = "procmon",
+    trace_factory=None,
 ) -> dict[str, Any]:
     """Start Procmon, hold it open for the window, then stop and export.
 
@@ -479,7 +497,18 @@ def run_capture(
     with `reason: "capture did not start"` and only overwrote that on success or
     on a caught `Exception` -- so a killed process wrote out the *initial* reason
     as though it were a finding. `finally` now reports where it actually got to.
+
+    **With `backend="etw"`** (Step 5, 4 Dec) the kernel trace replaces
+    Procmon: started as a private kernel session, confirmed by its file existing
+    -- it has no dialogs to sit on, and a start that fails says why -- and at
+    the end stopped and turned into the same `logon_capture.csv` through the
+    same config's filter (`etw_activity`), so the analysis reads it unchanged.
+    The gate, the signal and the window are the same. A session is stopped in
+    the `finally` whatever happened, since one left running writes until the
+    machine shuts down. `trace_factory` is for the tests.
     """
+    if backend not in CAPTURE_BACKENDS:
+        raise ValueError(f"backend must be one of {CAPTURE_BACKENDS}, not {backend!r}")
     from dynamic_analysis.procmon_runner import (
         export_procmon_csv,
         start_procmon_capture,
@@ -490,11 +519,12 @@ def run_capture(
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
 
-    backing = out / "logon_capture.pml"
+    backing = out / ("logon_capture.etl" if backend == "etw" else "logon_capture.pml")
     csv_path = out / "logon_capture.csv"
     manifest_path = out / "logon_capture.json"
 
     manifest = empty_manifest("capture did not start")
+    manifest["backend"] = backend
     manifest["window_seconds"] = window
     manifest["seconds_after_boot"] = seconds_since_boot()
     manifest["backing_file"] = str(backing)
@@ -503,32 +533,54 @@ def run_capture(
 
     stage = "preflight"
     reason_recorded = False
+    trace = None
 
     try:
-        preflight = check_blocking_prompts(backing, boot_log=boot_log)
-        manifest["preflight"] = preflight
-        if preflight["blocked_by"]:
-            manifest["reason"] = f"blocked by {preflight['blocked_by']}. Remedy: {preflight['remedy']}"
-            reason_recorded = True
-            return manifest
+        if backend == "etw":
+            from dynamic_analysis.etw_session import KernelTrace
+            # A previous boot's trace would make the existence check below
+            # pass whether or not this session wrote anything.
+            stage = "removing the previous trace"
+            manifest["removed_previous_trace"] = backing.exists()
+            if backing.exists():
+                backing.unlink()
 
-        stage = "starting Procmon"
-        manifest["started_at"] = _now()
-        start_procmon_capture(procmon_path, backing, config_path=config_path)
+            stage = "starting the kernel trace"
+            manifest["started_at"] = _now()
+            trace = (trace_factory or KernelTrace)(backing, name=LOGON_TRACE_NAME)
+            manifest["etw_start"] = trace.start()
 
-        stage = "waiting for the backing file"
-        if not _wait_for_backing_file(backing, BACKING_FILE_TIMEOUT_SECONDS, sleep):
-            manifest["reason"] = (
-                f"Procmon wrote no backing file within {BACKING_FILE_TIMEOUT_SECONDS}s. "
-                "It is running but not capturing -- almost always a modal dialog "
-                "that cannot be answered from a scheduled task."
-            )
-            reason_recorded = True
-            try:
-                terminate_procmon_capture(procmon_path)
-            except Exception:  # noqa: BLE001 -- already failing; do not mask the reason
-                pass
-            return manifest
+            stage = "confirming the kernel trace"
+            if not backing.exists():
+                manifest["reason"] = ("the kernel trace reported started but wrote no file at "
+                                      f"{backing}; nothing would have been recorded")
+                reason_recorded = True
+                return manifest
+        else:
+            preflight = check_blocking_prompts(backing, boot_log=boot_log)
+            manifest["preflight"] = preflight
+            if preflight["blocked_by"]:
+                manifest["reason"] = f"blocked by {preflight['blocked_by']}. Remedy: {preflight['remedy']}"
+                reason_recorded = True
+                return manifest
+
+            stage = "starting Procmon"
+            manifest["started_at"] = _now()
+            start_procmon_capture(procmon_path, backing, config_path=config_path)
+
+            stage = "waiting for the backing file"
+            if not _wait_for_backing_file(backing, BACKING_FILE_TIMEOUT_SECONDS, sleep):
+                manifest["reason"] = (
+                    f"Procmon wrote no backing file within {BACKING_FILE_TIMEOUT_SECONDS}s. "
+                    "It is running but not capturing -- almost always a modal dialog "
+                    "that cannot be answered from a scheduled task."
+                )
+                reason_recorded = True
+                try:
+                    terminate_procmon_capture(procmon_path)
+                except Exception:  # noqa: BLE001 -- already failing; do not mask the reason
+                    pass
+                return manifest
 
         # The host is waiting on this, and it is sent only after the backing
         # file has been seen growing. Signalling on "Procmon was launched"
@@ -550,11 +602,19 @@ def run_capture(
         stage = "capturing"
         sleep(window)
 
-        stage = "terminating Procmon"
-        terminate_procmon_capture(procmon_path)
+        if backend == "etw":
+            from dynamic_analysis import etw_activity
+            stage = "stopping the kernel trace"
+            manifest["etw_stop"] = trace.stop()
 
-        stage = "exporting the CSV"
-        export_procmon_csv(procmon_path, backing, csv_path)
+            stage = "converting the trace into the CSV"
+            manifest["etw_conversion"] = etw_activity.etl_to_procmon_csv(backing, csv_path, config_path)
+        else:
+            stage = "terminating Procmon"
+            terminate_procmon_capture(procmon_path)
+
+            stage = "exporting the CSV"
+            export_procmon_csv(procmon_path, backing, csv_path)
 
         manifest["completed"] = True
         manifest["reason"] = ""
@@ -563,6 +623,11 @@ def run_capture(
         manifest["reason"] = f"{type(error).__name__} while {stage}: {error}"
         reason_recorded = True
     finally:
+        if trace is not None and getattr(trace, "running", False):
+            try:
+                manifest["etw_stop"] = trace.stop()
+            except Exception as error:  # noqa: BLE001 -- the reason above is the one to keep
+                manifest["etw_stop"] = {"stopped": False, "error": str(error)}
         manifest["ended_at"] = _now()
         if not reason_recorded:
             # Killed, not raised. `except Exception` never sees a
@@ -600,6 +665,7 @@ def arm(
     python_exe: str | Path | None = None,
     script_path: str | Path | None = None,
     gate_logon: bool = False,
+    backend: str = "procmon",
 ) -> dict[str, Any]:
     """Register the task, and optionally close the gate behind it.
 
@@ -614,6 +680,8 @@ def arm(
     boot, and with `gate_logon` the gate would close behind it.
     `scripts/logon_capture.py` passes its own path, so it never relies on this.
     """
+    if backend not in CAPTURE_BACKENDS:
+        raise ValueError(f"backend must be one of {CAPTURE_BACKENDS}, not {backend!r}")
     script = (Path(script_path) if script_path
               else Path(__file__).resolve().parent.parent / "scripts" / "logon_capture.py")
     if not script.is_file():
@@ -627,6 +695,7 @@ def arm(
         procmon_path,
         window_seconds,
         config_path,
+        backend,
     )
     shim = write_capture_shim(out_dir, capture_argv)
     result = _run(build_arm_argv(str(shim)))

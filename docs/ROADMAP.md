@@ -543,6 +543,11 @@ what the old ones saw.
         Next: the guest with the shadows set, and a sweep of both held-out
         corpora when the bench is free. HANDOFF, *Pick up here — 4 Dec, the
         guest comparisons prepared*.
+      * **The logon capture on ETW, 4 Dec, not the default:**
+        `scripts\logon_capture.py --backend etw` records the gated logon
+        with the kernel trace into the same `logon_capture.csv`. With that,
+        nothing in RingForge has to run Procmon. It has no shadow, so its
+        comparison is two gated logons of one snapshot, one per backend.
 - [ ] Re-measure on the step 3 corpus, rules still frozen, and compare.
       * **Running from 3 Dec, 21:52** on the bench's `85fcbf5` baseline,
         Autorunsc shadowing every run: both held-out malware corpora, then

@@ -27,6 +27,10 @@ back -- the stored user name and password are never touched.
 Without the flag this races the payload, and the race was measured lost by
 3m51s on 31 Aug.
 
+`--backend etw` (Step 5) records with the kernel trace instead of Procmon and
+needs no `--procmon`. It writes `logon_capture.etl` and turns it into the same
+`logon_capture.csv` through the same `.pmc` filter, so `--analyse` is unchanged.
+
 `--capture` is what the scheduled task invokes and is not normally typed by
 hand. See `dynamic_analysis/logon_capture.py` for what ONSTART was assumed to
 do, what it actually does, and the ordering rule that keeps this task out of
@@ -49,6 +53,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from dynamic_analysis.logon_capture import (  # noqa: E402
+    CAPTURE_BACKENDS,
     DEFAULT_WINDOW_SECONDS,
     READY_PROPERTY,
     TASK_NAME,
@@ -164,6 +169,10 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     parser.add_argument("--out", help="directory for the pml, csv and manifest")
+    parser.add_argument(
+        "--backend", choices=CAPTURE_BACKENDS, default="procmon",
+        help="procmon, or etw: the kernel trace, needing no Procmon",
+    )
     parser.add_argument("--procmon", help="path to Procmon; do not name it procmon")
     parser.add_argument("--window", type=int, default=DEFAULT_WINDOW_SECONDS)
     parser.add_argument("--config", help=f"a .pmc; default {DEFAULT_PROCMON_CONFIG_NAME}")
@@ -191,29 +200,32 @@ def main(argv: list[str] | None = None) -> int:
             print(result["stderr"], file=sys.stderr)
         return 0 if result["ok"] else 1
 
-    if not args.out or not args.procmon:
-        parser.error("--arm and --capture both need --out and --procmon")
+    etw = args.backend == "etw"
+    if not args.out or not (args.procmon or etw):
+        parser.error("--arm and --capture both need --out, and --procmon unless --backend etw")
 
+    # The kernel trace still reads the .pmc: its filter decides which rows reach the CSV.
     config = Path(args.config) if args.config else _default_config()
     if not config.exists():
         print(f"Procmon config not found: {config}", file=sys.stderr)
         return 2
 
-    if Path(args.procmon).name.lower().startswith("procmon"):
+    procmon = None if etw else args.procmon
+    if procmon and Path(procmon).name.lower().startswith("procmon"):
         print(
-            f"WARNING: {Path(args.procmon).name} contains 'procmon'. Samples that "
+            f"WARNING: {Path(procmon).name} contains 'procmon'. Samples that "
             "blocklist analysis tools by process name will see it. Use a renamed copy.",
             file=sys.stderr,
         )
 
     if args.capture:
-        manifest = run_capture(args.out, args.procmon, args.window, config)
+        manifest = run_capture(args.out, procmon, args.window, config, backend=args.backend)
         print(json.dumps(manifest, indent=2))
         return 0 if manifest["completed"] else 1
 
     # Its own path, so the task runs this file wherever the checkout is.
-    result = arm(args.out, args.procmon, args.window, config, gate_logon=args.gate_logon,
-                 script_path=Path(__file__).resolve())
+    result = arm(args.out, procmon, args.window, config, gate_logon=args.gate_logon,
+                 script_path=Path(__file__).resolve(), backend=args.backend)
     print(f"{TASK_NAME}: {'armed' if result['ok'] else 'NOT armed'}")
     print(f"  runs: {result['command']}")
     if not result["ok"]:
