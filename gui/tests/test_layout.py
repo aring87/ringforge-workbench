@@ -30,11 +30,30 @@ REPO = Path(__file__).resolve().parents[2]
 PETSTORE = REPO / "test_specs" / "petstore3_openapi.json"
 
 
+#: A Tk start-up that could not read its own library, which is transient. On
+#: 4 Dec, under pytest on the bench host, about one `tk.Tk()` in a dozen
+#: failed with `couldn't read file ".../tk8.6/ttk/utils.tcl": no such file or
+#: directory` -- a file that is there -- and the test skipped as "Tk is not
+#: available", losing its coverage silently in three or four runs of six. Outside
+#: pytest, 120 start-ups never failed; the mechanism is not pinned down. The
+#: same failure shows as `invalid command name "tcl_findLibrary"` when it is
+#: init.tcl's own helpers that did not load.
+_TRANSIENT_TK = ("couldn't read file", "Can't find a usable", "tcl_findLibrary")
+
+
+def _start_tk(test: unittest.TestCase, make):
+    """`make()` -- a `tk.Tk` or a window built on one -- retried when Tk could
+    not read its library, skipped when there is no display at all."""
+    for attempt in range(5):
+        try:
+            return make()
+        except tk.TclError as error:
+            if attempt == 4 or not any(mark in str(error) for mark in _TRANSIENT_TK):
+                test.skipTest(f"Tk is not available: {error}")
+
+
 def _root_or_skip(test: unittest.TestCase) -> tk.Tk:
-    try:
-        root = tk.Tk()
-    except tk.TclError as error:  # no display to draw on
-        test.skipTest(f"Tk is not available: {error}")
+    root = _start_tk(test, tk.Tk)
     root.withdraw()
     test.addCleanup(root.destroy)
     return root
@@ -179,11 +198,8 @@ class ThePagesScrollInsteadOfSqueezing(unittest.TestCase):
             win.update()
 
     def test_the_static_windows_results_show_their_values(self) -> None:
-        try:
-            from gui.main_app import App
-            app = App()
-        except tk.TclError as error:  # no display to draw on
-            self.skipTest(f"Tk is not available: {error}")
+        from gui.main_app import App
+        app = _start_tk(self, App)
         self.addCleanup(app.destroy)
         app.score_var.set("1")
         app.verdict_var.set("No Indicators Found")
@@ -204,11 +220,8 @@ class ThePagesScrollInsteadOfSqueezing(unittest.TestCase):
 
         cases = Path(tempfile.mkdtemp(prefix="ringforge-launcher-layout-"))
         self.addCleanup(shutil.rmtree, cases, True)
-        try:
-            with mock.patch.object(S.StartupApp, "_show_splash", lambda self: None):
-                app = S.StartupApp()
-        except tk.TclError as error:  # no display to draw on
-            self.skipTest(f"Tk is not available: {error}")
+        with mock.patch.object(S.StartupApp, "_show_splash", lambda self: None):
+            app = _start_tk(self, S.StartupApp)
         self.addCleanup(app.destroy)
         app.case_root_var.set(str(cases))
         app._show_launcher()
@@ -227,11 +240,8 @@ class ThePagesScrollInsteadOfSqueezing(unittest.TestCase):
 
         cases = Path(tempfile.mkdtemp(prefix="ringforge-launcher-layout-"))
         self.addCleanup(shutil.rmtree, cases, True)
-        try:
-            with mock.patch.object(S.StartupApp, "_show_splash", lambda self: None):
-                app = S.StartupApp()
-        except tk.TclError as error:  # no display to draw on
-            self.skipTest(f"Tk is not available: {error}")
+        with mock.patch.object(S.StartupApp, "_show_splash", lambda self: None):
+            app = _start_tk(self, S.StartupApp)
         self.addCleanup(app.destroy)
         app.case_root_var.set(str(cases))
         self._at_minimum(app)
@@ -253,11 +263,8 @@ class ThePagesScrollInsteadOfSqueezing(unittest.TestCase):
 
         cases = Path(tempfile.mkdtemp(prefix="ringforge-dynamic-layout-"))
         self.addCleanup(shutil.rmtree, cases, True)
-        try:
-            with mock.patch.object(S.StartupApp, "_show_splash", lambda self: None):
-                app = S.StartupApp()
-        except tk.TclError as error:  # no display to draw on
-            self.skipTest(f"Tk is not available: {error}")
+        with mock.patch.object(S.StartupApp, "_show_splash", lambda self: None):
+            app = _start_tk(self, S.StartupApp)
         self.addCleanup(app.destroy)
         app.case_root_var.set(str(cases))
         app._show_launcher()

@@ -3919,6 +3919,28 @@ reported. Nothing here changes a score.
   * Fast suite: 2,651 passed, 9 skipped, among them the intermittent Tk
     start-up failure again.
 
+**The Tk start-up flake, fixed the same day.**
+* **What it was.** Since the morning of 4 Dec, the GUI layout tests skipped
+  as "Tk is not available" in 3 to 9 runs of 10 on this host. Underneath was
+  a Tk start that could not read its own library: `couldn't read file
+  ".../tk8.6/ttk/utils.tcl": no such file or directory`, for a file that is
+  there, or `invalid command name "tcl_findLibrary"` when it was init.tcl's
+  own helpers. A skipped layout test is coverage lost silently.
+* **What was measured.**
+  * Outside pytest, 120 `tk.Tk()` in a row never failed: bare, with the GUI
+    modules imported, with windows built, and with fds 0-2 redirected by
+    hand.
+  * Under pytest, `test_layout.py` alone: `--capture=fd` (the default) 3 and
+    4 runs of 6 had a skip; `--capture=sys` and `-s`, 0 of 6.
+  * Suspending capture for the GUI tests through `capsys.disabled()` made it
+    worse (9 of 10), so that was dropped. The mechanism is not pinned down.
+* **The fix:** `test_layout._start_tk` retries a start that failed to read
+  the library, up to five times; any other `TclError`, a missing display,
+  still skips at once. Every Tk start in the file goes through it.
+  `test_layout.py` alone then had 0 skips in 15 runs, and the fast suite
+  2,652 passed, 8 skipped (the two elevated tests and the six
+  reference-case ones).
+
 **The network shadows, added the same day (on the user's next "ok continue").**
 * **Two settings:**
   * `dynamic_capture_shadow_backend`, `""` or `"pktmon"`: pktmon captures
