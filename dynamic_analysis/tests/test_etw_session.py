@@ -652,9 +652,23 @@ class RealSessionTests(unittest.TestCase):
                             for row in creates), creates)
         self.assertTrue(any(row["Operation"] == "WriteFile" and row["Path"].lower() == str(drop).lower()
                             for row in mine))
-        self.assertTrue(any(row["Operation"] == "RegSetValue"
-                            and row["Path"].lower() == r"hkcu\software\ringforgeetwsessiontest\payload"
-                            for row in mine), [r["Path"] for r in mine if r["Operation"].startswith("Reg")][:20])
+        # Started from a packaged app -- the Claude desktop app is one, and so
+        # is an elevated window it opens -- this process runs in the package's
+        # container, and its HKCU writes land in the package's private hive,
+        # which the kernel names \REGISTRY\WC\Silo<guid>user_sid (measured 4
+        # Dec, from this test). The converter keeps that name: it is not the
+        # real HKCU. So the expected root is whichever this process's rows
+        # are under, and outside a container it is exactly HKCU.
+        tail = r"\software\ringforgeetwsessiontest\payload"
+        registry = [row["Path"].lower() for row in mine if row["Operation"].startswith("Reg")]
+        contained = any(path.startswith("\\registry\\wc\\silo") for path in registry)
+        writes = [row["Path"].lower() for row in mine if row["Operation"] == "RegSetValue"]
+        if contained:
+            found = any(path.startswith("\\registry\\wc\\silo") and path.endswith("user_sid" + tail)
+                        for path in writes)
+        else:
+            found = "hkcu" + tail in writes
+        self.assertTrue(found, (contained, writes[:20], registry[:20]))
 
     @unittest.skipUnless(_elevated(), "needs Administrator, as the run does")
     def test_elevated_both_traces_read_back_as_sysmons_events(self):
