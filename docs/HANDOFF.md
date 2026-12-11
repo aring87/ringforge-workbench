@@ -3891,8 +3891,35 @@ The ETW logon capture of 4 Dec had none of it without Sysmon installed.
 * Fast suite: 2,678 passed, 9 skipped (the three elevated tests and the six
   reference-case ones).
 
+**The re-measurement since (checked 9 and 11 Dec).**
+* **`G:` was unplugged by accident from 14:32 on 5 Dec to about 14:22 on 7
+  Dec.** The controller hung in its results copy until Windows Update
+  restarted the host at 01:29 on 9 Dec; the resume task carried on at logon.
+  3.5 days lost, nothing that matters: the interrupted sample was re-armed.
+  Writes other projects made to `G:` in that window were lost (the user was
+  told which).
+* **The guest restarts itself in the early morning again**, as in November.
+  Voided on both attempts, every attempt between 02:51 and 05:59:
+  `801eea56aa67.exe` (`step5-heldout2-mal`, 10 Dec), `04eeb9f4cefc.exe` and
+  `063e101de142.exe` (`step5-heldout-ben`, 11 Dec). All three completed in
+  November.
+  * **The user chose no overnight pause (11 Dec):** the sweep runs through
+    the night, and the voided samples are retried at the end.
+  * The pause exists if wanted: `G:\ringforge-runs\step5-quiet-hours.ps1`
+    and its `.register.ps1`. It was tested once on the live run and its
+    tasks are unregistered. It also restarts the step5 chain at 06:30: the
+    chain exits within 2 minutes of a stopped controller ("process gone
+    mid-run"), so nothing would start the next leg.
+* **A host shutdown started and cancelled (11 Dec, 13:37)** left the VM
+  `saved` and the controller waiting on a run that could not finish. Fixed
+  by stopping the controller, `VBoxManage discardstate`, and the resume
+  task; the sample was re-armed.
+
 **Next.**
-1. On the bench, the logon comparison in the 4 Dec "Next" list gains a
+1. When `step5-chain.log` says "all legs completed": a retry leg of every
+   sample voided on both attempts (at least the three above), in daytime,
+   before scoring.
+2. On the bench, the logon comparison in the 4 Dec "Next" list gains a
    second half: on the ETW logon, `sysmon_since_boot.py --from-trace`
    beside Sysmon's own `sysmon_since_boot.py` for the same boot (Sysmon is
    still installed on the guest), compared on the payload's start, tree,
