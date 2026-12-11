@@ -3915,11 +3915,51 @@ The ETW logon capture of 4 Dec had none of it without Sysmon installed.
   by stopping the controller, `VBoxManage discardstate`, and the resume
   task; the sample was re-armed.
 
+**The early-morning restarts, to be fixed for future sweeps (the user, 11
+Dec).**
+* **Not every night, and not from the start.** No void on the mornings of 4
+  and 5 Dec (27 runs through 02:00-07:00); none could happen 6-9 Dec (the
+  stall); voids on both mornings since. Every voided attempt's guest reset
+  about 25 minutes after its boot, as in November.
+* **November's fix is in this baseline.** The `85fcbf5` receipt
+  (`G:\ringforge-artifacts\provision-85fcbf5-staging\provision-receipt.json`)
+  has `update_restarts_off: true`, 16 update tasks disabled, and `UsoSvc`,
+  `wuauserv` and `WaaSMedicSvc` at start=4, stopped. So something it does
+  not cover restarts the guest, probably the update stack by another route.
+  Starting after 5 Dec fits a deadline passing in the real date: every run
+  restores the same snapshot, so only the date changes.
+* **Built 11 Dec, so a voided run says why:**
+  * `Save-RestartEvidence` in `guest_run_agent.ps1`: a restarted agent
+    writes `ringforge-restart-evidence.json` before refusing the run. It
+    holds the restart and shutdown events since the first life's boot (1074
+    names the process and reason), every scheduled task that ran since, the
+    update services' states, and the pending-reboot flags.
+  * `runcontrol.loop.restart_cause` reads it, and the void reason ends "The
+    guest's own record: restarted by <process> (<reason>) at <time>".
+  * Checked on this host's own logs: 5 s, 74 KB, and it named the host's 9
+    Dec restart, "MoUsoCoreWorker.exe (Operating System: Service pack
+    (Planned))".
+  * **It reaches the guest only through the next provisioning:** the
+    running sweep's baseline is `-noselfupdate`, so this commit changes
+    nothing in it.
+* **The fix, when the bench is free** (after the retry leg below):
+  1. Provision from `main`, so the agent writes the evidence.
+  2. Reproduce with November's clock-shifted boot (*Pick up here — 21 Nov
+     evening*): `GetHostTimeDisabled` 1, `biossystemtimeoffset` so the guest
+     boots at 04:05 local on the real date, no delivery, and watch `VBox.log`
+     for `Reset initiated through MSR`. Then read the guest's 1074 and the
+     tasks that ran, at the console. Remove the extradata afterwards.
+  3. Extend `scripts/guest_disable_update_restarts.ps1` to cover whatever
+     it names, provision again, and repeat the test: no reset in 110
+     minutes, as `ebd6e02` passed.
+  4. A smoke run, then that snapshot is the baseline for future sweeps.
+
 **Next.**
 1. When `step5-chain.log` says "all legs completed": a retry leg of every
    sample voided on both attempts (at least the three above), in daytime,
    before scoring.
-2. On the bench, the logon comparison in the 4 Dec "Next" list gains a
+2. Then the guest-restart fix above.
+3. On the bench, the logon comparison in the 4 Dec "Next" list gains a
    second half: on the ETW logon, `sysmon_since_boot.py --from-trace`
    beside Sysmon's own `sysmon_since_boot.py` for the same boot (Sysmon is
    still installed on the guest), compared on the payload's start, tree,

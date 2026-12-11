@@ -49,6 +49,7 @@ fake and assert the order.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import stat
@@ -244,6 +245,42 @@ _START_LINE = "=== agent starting ==="
 _READY_FOR = re.compile(r" for (.+)$")
 
 
+#: Written by a restarted agent before it refuses the run
+#: (`Save-RestartEvidence` in `guest_run_agent.ps1`, 11 Dec).
+RESTART_EVIDENCE = "ringforge-restart-evidence.json"
+_RESTART_BY = re.compile(r"The process (.+?) \(.*?\) has initiated the (?:restart|power off|shutdown)"
+                         r".*?for the following reason: (.+?)(?: Reason Code:|$)", re.I)
+
+
+def restart_cause(work: Path) -> str:
+    """Who restarted the guest, from the restarted agent's evidence, or "".
+
+    The first event 1074 in `ringforge-restart-evidence.json` names the
+    process that asked for the restart and its stated reason -- in November,
+    `MoUsoCoreWorker.exe`, "Operating System: Service pack (Planned)". With no
+    1074 but a Kernel-Power 41 or an event 6008, nothing asked: the guest was
+    reset. An agent older than 11 Dec writes no evidence, and that is "".
+    """
+    try:
+        evidence = json.loads(_read_text(Path(work) / RESTART_EVIDENCE, 1 << 20) or "{}")
+    except ValueError:
+        return ""
+    events = evidence.get("events") or [] if isinstance(evidence, dict) else []
+    if isinstance(events, dict):   # ConvertTo-Json writes a lone element bare
+        events = [events]
+    for event in events:
+        if isinstance(event, dict) and event.get("id") == 1074:
+            found = _RESTART_BY.search(str(event.get("message", "")))
+            if found:
+                process = found.group(1).replace("/", "\\").rsplit("\\", 1)[-1]
+                return f"restarted by {process} ({found.group(2).strip()}) at {event.get('time', '?')}"
+            return f"a restart was requested at {event.get('time', '?')}: {str(event.get('message', ''))[:200]}"
+    for event in events:
+        if isinstance(event, dict) and event.get("id") in (41, 6008):
+            return f"reset with no restart requested (event {event.get('id')} at {event.get('time', '?')})"
+    return ""
+
+
 def check_integrity(work: Path, sample_name: str) -> str:
     """Why this run is not one agent life analysing `sample_name`, or "".
 
@@ -269,9 +306,11 @@ def check_integrity(work: Path, sample_name: str) -> str:
     starts = [line for line in _read_text(work / Signals.STARTS, 65536).splitlines()
               if line.strip()]
     if len(starts) > 1:
+        cause = restart_cause(work)
         return (f"the agent started {len(starts)} times on this delivery: the "
                 f"guest restarted after the run began, and nothing a second "
-                f"agent life does on the same delivery is one run of the sample")
+                f"agent life does on the same delivery is one run of the sample"
+                + (f". The guest's own record: {cause}" if cause else ""))
 
     ready = _read_text(work / Signals.READY).splitlines()
     if ready:

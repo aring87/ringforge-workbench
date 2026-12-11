@@ -913,5 +913,63 @@ class CheckIntegrityFromAnOldAgentsLog(unittest.TestCase):
             "[2026-11-13T09:48:00Z] === agent starting ===\n"))
 
 
+class ARestartSaysWhoRestarted(unittest.TestCase):
+    """11 Dec: a restarted agent keeps the guest's own record of the restart
+    (`ringforge-restart-evidence.json`), and the void reason names the cause,
+    because the closing restore discards the guest's event logs."""
+
+    MESSAGE = ("The process C:\\WINDOWS\\uus\\AMD64\\MoUsoCoreWorker.exe (BENCH) has initiated "
+               "the restart of computer BENCH on behalf of user NT AUTHORITY\\SYSTEM for the "
+               "following reason: Operating System: Service pack (Planned) Reason Code: "
+               "0x80020010 Shutdown Type: restart Comment:")
+
+    def setUp(self) -> None:
+        self.work = Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(shutil.rmtree, self.work, ignore_errors=True)
+        (self.work / "ringforge-agent-starts").write_text(
+            "2026-12-11T09:42:40Z pid 5416 boot 2026-12-11T09:42:14Z\n"
+            "2026-12-11T10:07:16Z pid 5380 boot 2026-12-11T10:06:54Z\n", encoding="utf-8")
+
+    def evidence(self, events) -> None:
+        import json
+        # Written by Windows PowerShell 5.1 through Write-Utf8NoBom; a BOM is tolerated too.
+        (self.work / "ringforge-restart-evidence.json").write_text(
+            json.dumps({"written": "x", "events": events}), encoding="utf-8-sig")
+
+    def reason(self) -> str:
+        from runcontrol.loop import check_integrity
+        return check_integrity(self.work, "thing.exe")
+
+    def test_the_void_reason_names_the_process_and_its_reason(self) -> None:
+        self.evidence([
+            {"time": "2026-12-11T10:06:40Z", "id": 1074, "provider": "User32", "message": self.MESSAGE},
+            {"time": "2026-12-11T10:06:41Z", "id": 6006, "provider": "EventLog", "message": "stopped"},
+        ])
+        reason = self.reason()
+        self.assertIn("the agent started 2 times", reason)
+        self.assertIn("restarted by MoUsoCoreWorker.exe (Operating System: Service pack (Planned))", reason)
+        self.assertIn("2026-12-11T10:06:40Z", reason)
+
+    def test_a_reset_nobody_asked_for_says_so(self) -> None:
+        self.evidence([{"time": "2026-12-11T10:06:54Z", "id": 41, "provider": "Kernel-Power",
+                        "message": "The system has rebooted without cleanly shutting down first."}])
+        self.assertIn("reset with no restart requested (event 41", self.reason())
+
+    def test_a_lone_event_written_bare_is_read(self) -> None:
+        # ConvertTo-Json writes a one-element array as the element itself.
+        import json
+        (self.work / "ringforge-restart-evidence.json").write_text(json.dumps({"events": {
+            "time": "t", "id": 1074, "message": self.MESSAGE}}), encoding="utf-8")
+        self.assertIn("restarted by MoUsoCoreWorker.exe", self.reason())
+
+    def test_no_evidence_or_bad_evidence_keeps_the_old_reason(self) -> None:
+        from runcontrol.loop import restart_cause
+        plain = self.reason()
+        self.assertTrue(plain.endswith("one run of the sample"), plain)
+        (self.work / "ringforge-restart-evidence.json").write_text("{not json", encoding="utf-8")
+        self.assertEqual(plain, self.reason())
+        self.assertEqual("", restart_cause(self.work))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -340,6 +340,54 @@ $bytes = [IO.File]::ReadAllBytes("$work\ringforge-agent-starts")
 
     # --- Copy-CaseTree ---------------------------------------------------
 
+    # --- Save-RestartEvidence --------------------------------------------
+
+    def test_a_restarted_agent_keeps_the_guest_s_record_of_the_restart(self) -> None:
+        """11 Dec: three samples voided by early-morning guest restarts on a
+        baseline whose receipt says the update restarts were off. The closing
+        restore discards the guest's logs, so the restarted agent keeps them.
+        Run here against this host's own logs, which is the same API."""
+        import json
+        out = self.ps(r"""
+$work = New-Item -ItemType Directory "$T\work"
+$boot = (Get-Date).ToUniversalTime().AddHours(-72).ToString("o")
+"2026-12-11T09:42:40Z pid 5416 boot $boot" | Set-Content "$work\ringforge-agent-starts"
+"2026-12-11T10:07:16Z pid 5380 boot x" | Add-Content "$work\ringforge-agent-starts"
+$path = Save-RestartEvidence -Work $work
+"path=$path"
+$expect = (Get-WinEvent -FilterHashtable @{ LogName = 'System'; StartTime = ([datetime]::Parse($boot)).ToLocalTime().AddMinutes(-5); Id = 1074 } -ErrorAction SilentlyContinue | Measure-Object).Count
+"restarts_in_log=$expect"
+"never_throws=[$(Save-RestartEvidence -Work 'Z:\no\such\share')]"
+""", timeout=180)
+        self.assertIn(f"path={self.tmp / 'work' / 'ringforge-restart-evidence.json'}", out)
+        self.assertIn("never_throws=[]", out)
+        raw = (self.tmp / "work" / "ringforge-restart-evidence.json").read_bytes()
+        self.assertFalse(raw.startswith(b"\xef\xbb\xbf"), "a BOM: json.load would refuse it")
+        evidence = json.loads(raw)
+        self.assertEqual(set(evidence) >= {"since", "events", "tasks_run", "services", "reboot_pending"}, True,
+                         sorted(evidence))
+        # From the first life's boot, five minutes early, not the last 6 hours.
+        since = evidence["since"]
+        self.assertRegex(since, r"^\d{4}-\d\d-\d\dT")
+        events = evidence["events"]
+        events = [events] if isinstance(events, dict) else events
+        restarts = int(out.split("restarts_in_log=")[1].split()[0])
+        self.assertEqual(len([e for e in events if e["id"] == 1074]), min(restarts, 200))
+        for event in events:
+            self.assertEqual(set(event), {"time", "id", "provider", "message"})
+        self.assertIn(evidence["services"]["wuauserv"].split()[0], ("Auto", "Manual", "Disabled", "?"))
+        self.assertEqual(set(evidence["reboot_pending"]), {"component_servicing", "windows_update", "file_renames"})
+        tasks = evidence["tasks_run"]
+        tasks = [tasks] if isinstance(tasks, dict) else tasks
+        self.assertTrue(all(task["last_result"].startswith("0x") for task in tasks))
+
+    def test_the_restarted_agent_writes_the_evidence_before_it_refuses(self) -> None:
+        # Order matters: the host stops waiting at the error file.
+        source = AGENT.read_text(encoding="utf-8-sig")
+        evidence_at = source.index("$kept = Save-RestartEvidence -Work $work")
+        refusal_at = source.index('throw ("the agent restarted mid-run')
+        self.assertLess(evidence_at, refusal_at)
+
     def test_the_case_copy_gets_past_max_path(self) -> None:
         """`720kb.ndm` (17 Nov) and HeyboxChat (20 Nov) lost their case copy
         to nested `node_modules` past 260 characters. The control shows

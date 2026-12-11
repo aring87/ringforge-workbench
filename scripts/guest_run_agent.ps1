@@ -325,6 +325,100 @@ function Add-AgentStart {
   return $before
 }
 
+function Save-RestartEvidence {
+  <#
+    Write `ringforge-restart-evidence.json` into the work directory: what this
+    guest's own records say about the restart that started this second agent
+    life. Called just before a restarted agent refuses the run.
+
+    **The restart's cause is otherwise lost.** The host voids the run and
+    restores the baseline, which discards the guest's event logs with
+    everything else. On 10 and 11 Dec three samples were voided on both
+    attempts, every one between 02:51 and 05:59 local, each guest reset about
+    25 minutes after its boot -- November's Windows Update signature, on a
+    baseline whose receipt says November's fix (`guest_disable_update_restarts.ps1`)
+    was applied. Which process asked for the restart, and which task woke it,
+    is in here or nowhere.
+
+    Kept, all from the first agent life's boot (5 minutes before it; else the
+    last `-Hours`):
+    * System events about restarts and shutdowns: 1074 (the process and its
+      stated reason), 1076, 6005, 6006, 6008, 41, 109, and Windows Update
+      Client 19, 20, 43, 44 (installs);
+    * every scheduled task that ran since, with its result and action;
+    * the update services' start modes and states;
+    * Windows' pending-reboot flags.
+
+    Never throws; bounded to 200 events and 200 tasks. Returns the path
+    written, or "".
+  #>
+  param([string]$Work, [int]$Hours = 6)
+  try {
+    $since = (Get-Date).AddHours(-$Hours)
+    try {
+      $first = Get-Content -LiteralPath (Join-Path $Work "ringforge-agent-starts") -TotalCount 1 -ErrorAction Stop
+      if ($first -match 'boot (\S+)') {
+        $since = ([datetime]::Parse($Matches[1], [Globalization.CultureInfo]::InvariantCulture,
+                                    [Globalization.DateTimeStyles]::AdjustToUniversal)).ToLocalTime().AddMinutes(-5)
+      }
+    } catch { }
+
+    $evidence = [ordered]@{
+      written = (Get-Date).ToUniversalTime().ToString("o")
+      since   = $since.ToUniversalTime().ToString("o")
+    }
+
+    $evidence.events = @(
+      try {
+        Get-WinEvent -FilterHashtable @{ LogName = 'System'; StartTime = $since;
+                                         Id = 1074, 1076, 6005, 6006, 6008, 41, 109, 19, 20, 43, 44 } -ErrorAction Stop |
+          Sort-Object TimeCreated | Select-Object -First 200 | ForEach-Object {
+            $text = ($_.Message -replace '\s+', ' ').Trim()
+            if ($text.Length -gt 600) { $text = $text.Substring(0, 600) }
+            [ordered]@{ time = $_.TimeCreated.ToUniversalTime().ToString("o"); id = $_.Id;
+                        provider = $_.ProviderName; message = $text }
+          }
+      } catch { }
+    )
+
+    $evidence.tasks_run = @(
+      try {
+        Get-ScheduledTask -ErrorAction Stop | ForEach-Object {
+          $task = $_
+          $info = try { $task | Get-ScheduledTaskInfo -ErrorAction Stop } catch { $null }
+          if ($info -and $info.LastRunTime -and $info.LastRunTime -ge $since) {
+            [ordered]@{ task = $task.TaskPath + $task.TaskName; state = [string]$task.State;
+                        last_run = $info.LastRunTime.ToUniversalTime().ToString("o");
+                        last_result = ('0x{0:X}' -f $info.LastTaskResult);
+                        action = (@($task.Actions | ForEach-Object { ("{0} {1}" -f $_.Execute, $_.Arguments).Trim() }) -join ' ; ') }
+          }
+        } | Select-Object -First 200
+      } catch { }
+    )
+
+    $services = [ordered]@{}
+    foreach ($name in @('UsoSvc', 'wuauserv', 'WaaSMedicSvc', 'uhssvc', 'TrustedInstaller', 'BITS', 'DoSvc')) {
+      $services[$name] = try {
+        $service = Get-CimInstance Win32_Service -Filter "Name='$name'" -ErrorAction Stop
+        if ($service) { "{0} {1}" -f $service.StartMode, $service.State } else { "absent" }
+      } catch { "?" }
+    }
+    $evidence.services = $services
+
+    $evidence.reboot_pending = [ordered]@{
+      component_servicing = Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending'
+      windows_update      = Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired'
+      file_renames        = [bool]$(try { (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager' -Name PendingFileRenameOperations -ErrorAction Stop).PendingFileRenameOperations } catch { $null })
+    }
+
+    $path = Join-Path $Work "ringforge-restart-evidence.json"
+    Write-Utf8NoBom -Path $path -Text ($evidence | ConvertTo-Json -Depth 5)
+    return $path
+  } catch {
+    return ""
+  }
+}
+
 function Copy-CaseTree {
   <#
     Copy the finished case to the exchange with robocopy, and throw if any of
@@ -626,6 +720,10 @@ try {
   $earlierLives = Add-AgentStart -Work $work
   if (Test-Path -LiteralPath $readyFile) {
     $was = try { (Get-Content -LiteralPath $readyFile -TotalCount 1) } catch { "?" }
+    # The restart's cause, before anything else: the host's closing restore
+    # discards the guest's own logs (`Save-RestartEvidence`, 11 Dec).
+    $kept = Save-RestartEvidence -Work $work
+    Write-Log "restarted mid-run; restart evidence: $(if ($kept) { $kept } else { 'NOT written' })"
     throw ("the agent restarted mid-run: ringforge-ready was already written " +
            "('$was'), and this is agent life $($earlierLives + 1) on this delivery. " +
            "The guest restarted after the run began; refusing to start another " +
