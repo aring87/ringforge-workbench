@@ -3808,6 +3808,96 @@ step (move `G:\VMs` off the USB drive) is now also a correctness step.
 4. **Then the roadmap** -- next is the held-out corpus with the rules frozen.
 
 
+### Pick up here — 20 Dec, the re-measurement is done; RingForge's data moved to `H:`, the retry is running
+
+**State.** All five legs of the held-out re-measurement completed on 19 Dec at
+15:55 (baseline `corpus-agent-detonate-85fcbf5-noselfupdate`, Autorunsc
+shadowing the native reader in every run). On 20 Dec RingForge's data moved
+from `G:` to `H:\RingForge-Data`, and a retry of the 14 samples that never
+completed started from there at 11:46. Nothing is scored yet.
+
+| Leg | Completed | Not completed |
+|---|---|---|
+| `step5-heldout-mal` + `-topup` | 102 | 0 |
+| `step5-heldout2-mal` | 107 | 1 voided twice |
+| `step5-heldout-ben` | 90 | 6 voided twice |
+| `step5-heldout2-ben` | 92 | 6 voided twice, 1 false `run_timeout` |
+
+**The interruptions since 11 Dec.** Every void but one is the guest's
+early-morning restart (still every morning, 02:51-05:59). The rest is the
+drives:
+* **16 Dec, 10:22-13:50: `G:` failed with hardware errors** (System log disk
+  153/154, Ntfs 140), not an unplug: the device stayed listed. The controller
+  and the chain died with nothing in their error logs; both were restarted
+  through their tasks once `G:` recovered by itself. The interrupted sample was
+  re-armed.
+* **17 Dec, 11:23: `H:` was out for 2 seconds** (the user's dog), 6 minutes
+  into `91447f86357c.exe`. The VM's disk vanished under it: its `VBox.log`
+  stops there, and the run sat for the full 8 h until `run_timeout`. Not the
+  sample's result; it is in the retry.
+* **17 Dec, 22:57: `G:` was out for 4 seconds.** The run in progress went on
+  (the guest's heartbeat kept updating through the share), but the
+  controller's stdout file on `G:` had been opened before the drop, and
+  handles from before a drop are dead after the drive comes back. Its next
+  line would have raised after `manifest.save()` and left a finished sample
+  `running`, so a resume would have run it twice. Restarted cleanly on the
+  user's go-ahead: controller and chain stopped, VM powered off, resume task
+  (leg 3), then the chain. **After any drop, however short, restart the
+  controller.** `Microsoft-Windows-Partition/Diagnostic` event 1006 marks a
+  drop and its return even when nothing errors.
+
+**The move to `H:` (Samsung T7, rear USB port).**
+* `H:\RingForge-Data` holds RingForge's folders under their `G:` names:
+  `ringforge-runs`, `ringforge-artifacts`, `ringforge-corpus`, the corpora,
+  `benign-managed-cases`, `managed-apps-staging`, `VMs\RingForge-Analysis`
+  (copied, still registered from `G:`), and the survey JSONs. Copied by
+  `H:\RingForge-Data\copy-logs\copy_to_h.ps1` (robocopy, re-runnable, logs
+  beside it): first on 16 Dec, then the final sync on 20 Dec after the sweep.
+  The five legs' manifests are byte-identical on both drives. `G:` keeps the
+  old copy; nothing was deleted from it.
+* **Bitdefender removed 36 files from `G:\ringforge-artifacts`** when the
+  first copy read them (that folder is not excluded on `G:`): exchange
+  leftovers from November (samples, their extracted files, four memory dumps)
+  and 12 old source snapshots' `install_guest_agent.ps1`. Nothing lost: the
+  samples are in the corpora on both drives, the script is in git.
+* **The exchange is `H:\RingForge-Data\ringforge-exchange`. No new snapshot
+  was needed:** the controller repoints the VM's `ringforge` share to
+  `--exchange` after every restore (`set_shared_folder`). Checked on the
+  first retry run: the share pointed at `H:` and the guest was ready at 11:48.
+* **Nothing in `runcontrol` names `G:`.** Source, exchange and `--out` are
+  per-sweep arguments; `G:` remains only in examples, older scripts on the
+  drives, and the past manifests' recorded paths. `compare_shadow.py` finds
+  cases under each run folder it is given, so give it the `H:` run folders.
+* **Bitdefender on `H:`:** the user excluded all of `h:\`, plus
+  `h:\ringforge-data` and `h:\ringforge-vm`. No canary was run; with the whole
+  drive excluded it would pass trivially.
+
+**The retry** (`H:\RingForge-Data\ringforge-runs`):
+* `step5-retry-mal`: `801eea56aa67.exe`, 3 h timeout. `step5-retry-ben`: the
+  other 13, 8 h timeout. Same baseline, NICs, readiness timeout and
+  `--attempts 2` as the legs they retry.
+* Corpora `malware-corpus\sweep-step5-retry-mal` and
+  `ringforge-corpus\sweep-step5-retry-ben` on `H:`. Each sample was copied from
+  the `H:` copy of its corpus and checked against its manifest's sha256; each
+  one's leg and outcomes are in the `-names.json` beside the folder.
+* `step5-retry-chain.ps1` is `step5-chain.ps1` with its paths, legs and log
+  changed and its logic unchanged. It runs from the task "RingForge step5
+  retry chain" (`step5-retry-chain.register.ps1`, `-Unregister` once its log
+  says "all legs completed") and points the resume task at each leg. "RingForge
+  step5 chain" is unregistered.
+* 14 samples at about an hour each: expect it to end overnight, so an
+  early-morning restart may void one again.
+
+**Next.**
+1. When `step5-retry-chain.log` says "all legs completed": `compare_shadow.py`
+   over the five legs and the two retry legs, all from `H:`. A retry's
+   completed run stands for its voided sample; anything still not completed
+   is reported as such.
+2. Then the guest-restart fix in the 5 Dec section below, with new sweeps
+   on `H:`.
+3. Then the logon comparison in the 5 Dec "Next" list.
+
+
 ### Pick up here — 5 Dec, the logon boot window without Sysmon
 
 **State.** On the user's "ok so lets continue along", after they asked whether
