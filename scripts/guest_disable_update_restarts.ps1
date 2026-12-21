@@ -51,6 +51,23 @@
   before are recorded too; `sc.exe sdset <service> <before>` undoes it. And
   the Secure Boot task is disabled, so nothing asks for the reboot.
 
+  **What the lock holds, and what it cannot (21 Dec, later).** Booted with
+  its clock 20 days on, the locked guest did not restart in 115 minutes.
+  `Upfc` started the Update Medic. The medic's attempts to reconfigure
+  `UsoSvc` and `wuauserv` and to start them were refused (0x80070005), and
+  so was `Schedule Scan`; neither service ran, and a second boot 40 days on
+  went the same way. But the
+  medic then wrote their start types straight into their registry keys
+  (`UsoSvc` delayed-automatic, `wuauserv` manual), where the descriptor does
+  not reach and no 7040 is logged. A deny entry on those keys was tried and
+  does not hold: the medic logged "Retrying after resetting permission ...
+  Successfully changed DACL after taking ownership". So this script does not
+  touch the keys' permissions. What holds is the start right: in one boot
+  nothing can start either service. A second boot from the same disk would
+  start `UsoSvc` itself. Every run is one boot from a snapshot, and
+  provisioning sets start=4 after the medic's moment at boot, so take a
+  baseline only from a provisioning boot or a boot the medic skipped.
+
   **Only in the analysis guest.** A machine that never updates is wrong
   everywhere except a disposable guest that is restored from a snapshot for
   every run and has no internet during one. The script refuses to run unless
