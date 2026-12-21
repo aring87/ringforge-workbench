@@ -559,13 +559,13 @@ what the old ones saw.
         shadowing every run: both held-out malware corpora, then both
         benign, 405 samples. HANDOFF, *Pick up here — 3 Dec night, the
         re-measurement is running*.
-      * **Autorunsc against the native reader, scored 21 Dec:** 404 of the
-        405 samples completed.
-        * **The same verdict in all 404 runs,** and the same band in 403.
+      * **Autorunsc against the native reader, scored 21 Dec:** all 405
+        samples completed, the last in a daytime retry that afternoon.
+        * **The same verdict in all 405 runs,** and the same band in 404.
         * **No run had a suspicious entry that only Autorunsc found.**
         * **In 2 malware runs the native reader flagged more,** and one of
           them moved from Corroborated to Strongly Corroborated.
-        * **Benign:** the readers agreed on all 194 runs.
+        * **Benign:** the readers agreed on all 195 runs.
         * HANDOFF, *Pick up here — 21 Dec, the re-measurement scored*.
       * **Left for this item:** a sweep with the 4 Dec shadows set, to
         measure ETW, pktmon and the native dumper the same way. It waits

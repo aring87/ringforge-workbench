@@ -3808,7 +3808,7 @@ step (move `G:\VMs` off the USB drive) is now also a correctness step.
 4. **Then the roadmap** -- next is the held-out corpus with the rules frozen.
 
 
-### Pick up here — 21 Dec, the re-measurement scored: the native Autoruns reader matches Autorunsc on 403 of 404 runs and missed nothing
+### Pick up here — 21 Dec, the re-measurement scored: the native Autoruns reader matches Autorunsc on 404 of 405 runs and missed nothing
 
 **State.**
 * **The retry ended at 07:49 on 21 Dec.** `step5-retry-mal` had 1 of 1
@@ -3818,13 +3818,17 @@ step (move `G:\VMs` off the USB drive) is now also a correctness step.
 * **Both "RingForge step5 retry chain" and "RingForge resume sweep" are
   unregistered.** No RingForge task is left, the VM is off, and nothing on
   the guest changed.
+* **Then `bc25141333a9`, the one left, ran in daytime on the user's word**
+  (21 Dec, 12:05-12:46): leg `step5-retry2-ben`, same baseline and settings,
+  added to `step5-retry-chain.ps1`. Completed in 41 minutes, usable. Both
+  tasks were registered again for it and unregistered after; the VM is off.
 
 | Corpus | Samples | Scored | Not completed |
 |---|---|---|---|
 | held-out 1 malware | 102 | 102 | 0 |
 | held-out 2 malware | 108 | 108 (1 from the retry) | 0 |
 | held-out 1 benign | 96 | 96 (6 from the retry) | 0 |
-| held-out 2 benign | 99 | 98 (6 from the retry) | 1, `bc25141333a9` |
+| held-out 2 benign | 99 | 99 (6 from the retry, 1 from the second) | 0 |
 
 **The comparison.**
 * **Output:** `compare_shadow.py` wrote it to
@@ -3832,13 +3836,19 @@ step (move `G:\VMs` off the USB drive) is now also a correctness step.
   (`compare_shadow.json`, `.csv` and `.txt`).
 * **Command:** the one in the 3 Dec night section, with the `H:` run
   folders and both retry legs added. It took 2.5 min.
-* **Both readers ran in all 404 runs,** with no errors, and the recomputed
-  score matched the stored one in all 404.
+  * `bc25141333a9`'s run is compared on its own, in `final-20261221-retry2\`
+    beside it: no new autostart entry under either reader, score 35 and
+    Single Observation under both. The counts below include it.
+  * `H:\RingForge-Data\ringforge-artifacts\step5-compare-20261221\` is a
+    second run of the same seven legs, made later the same day without
+    knowing of this one. Its numbers are identical; use `final-20261221`.
+* **Both readers ran in all 405 runs,** with no errors, and the recomputed
+  score matched the stored one in all 405.
 * **How often they agree:**
-  * verdict, 404 of 404;
-  * band, 403;
-  * score, 403;
-  * suspicious entries, 402.
+  * verdict, 405 of 405;
+  * band, 404;
+  * score, 404;
+  * suspicious entries, 403.
 * **No run has a suspicious entry that only Autorunsc found.** The native
   reader flagged suspicious entries in 49 runs, and Autorunsc in 48.
 * **The two runs that differ** are both malware, both in
@@ -3868,7 +3878,7 @@ step (move `G:\VMs` off the USB drive) is now also a correctness step.
   lists one or two more each time: its blank section-header rows, one for
   each location under which a new entry appears (category and location, no
   name). The smoke run showed the same.
-* **Benign: the readers agree on all 194 runs.** Three have a suspicious new
+* **Benign: the readers agree on all 195 runs.** Three have a suspicious new
   autostart, flagged identically by both:
   * `58220f5307db` (held-out 1);
   * `9ca4ffa4de89` (Discord, held-out 2);
@@ -3888,7 +3898,7 @@ Corroborated or stronger, as recorded with the native reader:
 | held-out 1 malware | 84/102 = 82.4% | 79.4% (21 Nov); 85/102 in-sample on `4297322` (1 Dec) |
 | held-out 2 malware | 97/108 = 89.8% | 88.9% (28 Nov) |
 | held-out 1 benign | 24/96 = 25.0% | 46.8% before the installer change; 24/94 = 25.5% replayed in-sample |
-| held-out 2 benign | 24/98 = 24.5% | 24/99 = 24.2% (28 Nov) |
+| held-out 2 benign | 24/99 = 24.2% | 24/99 = 24.2% (28 Nov) |
 
 * **With Autorunsc's diff swapped in,** Corroborated or stronger is
   identical in all four corpora.
@@ -3896,19 +3906,18 @@ Corroborated or stronger, as recorded with the native reader:
   instead of 67 (`f1d2ceaf32e6`).
 
 **`bc25141333a9`, the XnShell 4.2.5 installer from held-out 2 benign,
-never completed in Step 5.**
+completed only on its fifth attempt, in daytime.**
 * **Four attempts, all voided:** 04:33 and 05:00 on 18 Dec, and 04:42 and
   05:08 on 21 Dec. In each, the guest reset about 25 minutes after boot.
   That is the early-morning restart's signature (5 Dec section).
 * **On 25 Nov it completed in 38 minutes, starting at 09:13.**
-* **Most likely the morning restart, not the sample.** The guest's restart
-  evidence (`50d6533`) is not in this baseline, so nothing says what
+* **The fifth, at 12:05 on 21 Dec on the same baseline, completed in 41
+  minutes.** So it was the morning restart, not the sample. The guest's
+  restart evidence (`50d6533`) is not in this baseline, so nothing says what
   restarted it.
 * **Not a cause on its own:** in the attempts on 21 Dec, the reset came
   4.7 minutes after the installer started. That is only because its static
   triage took 19.5 of the 25 minutes.
-* **What to do with it:** retry it in daytime once the restart is fixed. It
-  does not change the comparison above.
 
 **The main checkout** (`C:\Users\aring\dev\ringforge-workbench`) is at
 `0eb7f57`, 56 commits behind `main`. It ran this sweep's controller and was
@@ -3921,7 +3930,7 @@ left alone while the sweep ran. It is free to fast-forward now.
    * Extend `guest_disable_update_restarts.ps1` to cover what it names.
    * A smoke run, then the new baseline.
 2. **A sweep of both held-out corpora on that baseline with the 4 Dec
-   shadows set,** plus `bc25141333a9`.
+   shadows set.**
    * **The shadows:** ETW beside Procmon and Sysmon, pktmon beside dumpcap,
      and the other dumper.
    * **Scored with:** `compare_backend_shadows.py`.
