@@ -555,11 +555,21 @@ what the old ones saw.
         and says what no trace carries: named pipes and registry value data.
         With that, nothing in RingForge has to run Sysmon either.
 - [ ] Re-measure on the step 3 corpus, rules still frozen, and compare.
-      * **Running from 3 Dec, 21:52** on the bench's `85fcbf5` baseline,
-        Autorunsc shadowing every run: both held-out malware corpora, then
-        both benign, 405 samples, ending about 15 Dec. The smoke run agreed
-        on all 3 runs, score and band included. HANDOFF, *Pick up here —
-        3 Dec night, the re-measurement is running*.
+      * **Ran 3-21 Dec** on the bench's `85fcbf5` baseline, Autorunsc
+        shadowing every run: both held-out malware corpora, then both
+        benign, 405 samples. HANDOFF, *Pick up here — 3 Dec night, the
+        re-measurement is running*.
+      * **Autorunsc against the native reader, scored 21 Dec:** 404 of the
+        405 samples completed.
+        * **The same verdict in all 404 runs,** and the same band in 403.
+        * **No run had a suspicious entry that only Autorunsc found.**
+        * **In 2 malware runs the native reader flagged more,** and one of
+          them moved from Corroborated to Strongly Corroborated.
+        * **Benign:** the readers agreed on all 194 runs.
+        * HANDOFF, *Pick up here — 21 Dec, the re-measurement scored*.
+      * **Left for this item:** a sweep with the 4 Dec shadows set, to
+        measure ETW, pktmon and the native dumper the same way. It waits
+        for the guest-restart fix.
 
 Only if RingForge goes to other people (not decided):
 - [ ] Code signing for the released binary.
