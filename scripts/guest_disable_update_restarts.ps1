@@ -23,6 +23,34 @@
   one-shot scheduled task that this script registers, starts, waits for and
   removes.
 
+  **Why disabling them was not enough either (21 Dec).** From about 10 Dec the
+  guest restarted in the early morning again, on a baseline whose receipt had
+  every service at start=4. Recreated with its clock at 04:05 on 21 Dec, with
+  Task Scheduler history and process auditing on (HANDOFF, *Pick up here --
+  21 Dec evening*):
+  * `Upfc.exe /launchtype boot` ("Updateability From SCM"), which the service
+    manager starts at every boot, switched `WaaSMedicSvc`, `wuauserv` and
+    `UsoSvc` back on a minute after boot (System 7040). It does that at most
+    once per some interval. Every run restores a snapshot taken before the
+    interval ran out, so from that date every run's boot does it.
+  * Five minutes after boot `\Microsoft\Windows\PI\Secure-Boot-Update` asked
+    for a reboot for the Secure Boot certificate rollout
+    (`RebootRequested3POROMDB`). The orchestrator took it up as
+    `SecureBootKeyRollingUniqueId` and carried it out at 04:58, outside active
+    hours, through MoUsoCoreWorker. The restore before each run means that
+    update can never finish, so it asks again on every boot.
+  * Disabled again and rebooted on the same date, `Upfc` left the services
+    off, the Secure Boot task failed for want of the orchestrator, and nothing
+    restarted.
+
+  So the services' configuration is now locked as well: a deny entry first in
+  each service's own security descriptor refuses "change config" and "start"
+  to Everyone, SYSTEM included, which is what `Upfc` needs. The SYSTEM half
+  then tries such a change itself and records the refusal, so the receipt
+  shows the lock holding rather than only being set. The descriptors from
+  before are recorded too; `sc.exe sdset <service> <before>` undoes it. And
+  the Secure Boot task is disabled, so nothing asks for the reboot.
+
   **Only in the analysis guest.** A machine that never updates is wrong
   everywhere except a disposable guest that is restored from a snapshot for
   every run and has no internet during one. The script refuses to run unless
@@ -47,6 +75,22 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 
+function Add-DenyAce {
+  <#
+    `$Sddl` with `$Ace` as the first entry of its DACL, so it is checked before
+    any allow. Unchanged when the entry is already there, so a second run adds
+    nothing. Throws on a descriptor with no DACL rather than write one that
+    would replace the service's permissions with a single entry.
+  #>
+  param([string]$Sddl, [string]$Ace)
+  $Sddl = $Sddl.Trim()
+  if ($Sddl.Contains($Ace)) { return $Sddl }
+  $dacl = [regex]::Match($Sddl, 'D:[A-Z]*')
+  if (-not $dacl.Success) { throw "no DACL in '$Sddl'" }
+  $at = $dacl.Index + $dacl.Length
+  return $Sddl.Substring(0, $at) + $Ace + $Sddl.Substring($at)
+}
+
 $model = try { "$((Get-CimInstance Win32_ComputerSystem).Model)" } catch { "" }
 if ($model -notmatch "VirtualBox") {
   throw ("refusing: this machine reports model '$model', not a VirtualBox VM. " +
@@ -58,6 +102,14 @@ $taskPaths = @("\Microsoft\Windows\UpdateOrchestrator\",
                "\Microsoft\Windows\WindowsUpdate\",
                "\Microsoft\Windows\WaaSMedic\")
 $services = @("UsoSvc", "wuauserv", "WaaSMedicSvc", "uhssvc")
+# Tasks outside those folders: the Secure Boot servicing task asks for the
+# restart the orchestrator carries out (21 Dec).
+$singleTasks = @("\Microsoft\Windows\PI\Secure-Boot-Update")
+# Locked against being switched back on. Deny SERVICE_CHANGE_CONFIG (DC) and
+# SERVICE_START (RP) to Everyone, which includes SYSTEM; stopping and reading
+# stay allowed, so a later provisioning can still stop them.
+$lockServices = @("UsoSvc", "wuauserv", "WaaSMedicSvc")
+$denyAce = "(D;;DCRP;;;WD)"
 
 if (-not $AsSystem) {
   $dir = Split-Path -Parent $Result
@@ -87,7 +139,10 @@ $out = [ordered]@{
   identity       = [Security.Principal.WindowsIdentity]::GetCurrent().Name
   tasks_disabled = @()
   tasks_failed   = @()
+  tasks_absent   = @()
   services       = [ordered]@{}
+  service_locks  = [ordered]@{}
+  secureboot     = [ordered]@{}
   ok             = $false
 }
 try {
@@ -102,6 +157,17 @@ try {
       }
     }
   }
+  foreach ($full in $singleTasks) {
+    $cut = $full.LastIndexOf('\') + 1
+    $task = Get-ScheduledTask -TaskPath $full.Substring(0, $cut) -TaskName $full.Substring($cut) -ErrorAction SilentlyContinue
+    if (-not $task) { $out.tasks_absent += $full; continue }
+    try {
+      Disable-ScheduledTask -TaskPath $task.TaskPath -TaskName $task.TaskName -ErrorAction Stop | Out-Null
+      $out.tasks_disabled += $full
+    } catch {
+      $out.tasks_failed += "${full}: $($_.Exception.Message)"
+    }
+  }
   foreach ($svc in $services) {
     $key = "HKLM:\SYSTEM\CurrentControlSet\Services\$svc"
     if (-not (Test-Path -LiteralPath $key)) { $out.services[$svc] = "absent"; continue }
@@ -113,11 +179,52 @@ try {
     $state = try { "$((Get-Service -Name $svc).Status)" } catch { "?" }
     $out.services[$svc] = "start=$start status=$state$note"
   }
-  # The two that run the restart path must be off; WaaSMedicSvc and uhssvc
-  # are recorded either way, because their keys can refuse even SYSTEM.
+  # The lock, after start=4 is in place.
+  foreach ($svc in $lockServices) {
+    $key = "HKLM:\SYSTEM\CurrentControlSet\Services\$svc"
+    if (-not (Test-Path -LiteralPath $key)) { $out.service_locks[$svc] = [ordered]@{ state = "absent" }; continue }
+    $lock = [ordered]@{ state = ""; before = ""; refused_change = $false }
+    try {
+      $lock.before = ((@(& sc.exe sdshow $svc) | Where-Object { $_ -match '\S' }) -join '').Trim()
+      if ($LASTEXITCODE -ne 0) { throw "sc sdshow exit $LASTEXITCODE" }
+      $locked = Add-DenyAce -Sddl $lock.before -Ace $denyAce
+      if ($locked -ne $lock.before) {
+        $said = (@(& sc.exe sdset $svc $locked) -join ' ').Trim()
+        if ($LASTEXITCODE -ne 0) { throw "sc sdset exit ${LASTEXITCODE}: $said" }
+      }
+      $now = ((@(& sc.exe sdshow $svc) | Where-Object { $_ -match '\S' }) -join '').Trim()
+      # The proof: a start-type change, as Upfc makes, tried as SYSTEM.
+      # `sc config` opens the service for SERVICE_CHANGE_CONFIG whatever the
+      # value, so access denied (5) is the lock holding; and the value asked
+      # for is the one already set, so a lock that does not hold changes
+      # nothing.
+      $said = (@(& sc.exe config $svc start= disabled) -join ' ').Trim()
+      $code = $LASTEXITCODE
+      $lock.refused_change = ($code -eq 5)
+      $lock.state = if ($now.Contains($denyAce) -and $lock.refused_change) { "locked" }
+                    else { "NOT locked: sdshow '$now'; sc config exit ${code}: $said" }
+    } catch {
+      $lock.state = "FAILED: $($_.Exception.Message)"
+    }
+    $out.service_locks[$svc] = $lock
+  }
+  # Recorded, not changed: whether Secure Boot servicing has a restart waiting.
+  $sb = "HKLM:\SYSTEM\CurrentControlSet\Control\Secureboot"
+  try { $out.secureboot["AvailableUpdates"] = '0x{0:X}' -f [int](Get-ItemProperty -LiteralPath $sb -Name AvailableUpdates -ErrorAction Stop).AvailableUpdates } catch { }
+  try {
+    $servicing = Get-Item -LiteralPath "$sb\Servicing" -ErrorAction Stop
+    foreach ($n in $servicing.GetValueNames()) {
+      if ($n -like "RebootRequested*" -or $n -eq "UEFICA2023Status") { $out.secureboot[$n] = "$($servicing.GetValue($n))" }
+    }
+  } catch { }
+  # The two that run the restart path must be off and locked; WaaSMedicSvc
+  # and uhssvc are recorded either way, because their keys can refuse even
+  # SYSTEM.
   $out.ok = ($out.services["UsoSvc"] -like "start=4*") -and
             ($out.services["wuauserv"] -like "start=4*") -and
-            (@($out.tasks_disabled | Where-Object { $_ -like "\Microsoft\Windows\UpdateOrchestrator\*" }).Count -gt 0)
+            (@($out.tasks_disabled | Where-Object { $_ -like "\Microsoft\Windows\UpdateOrchestrator\*" }).Count -gt 0) -and
+            ($out.service_locks["UsoSvc"].state -eq "locked") -and
+            ($out.service_locks["wuauserv"].state -eq "locked")
 } catch {
   $out["error"] = $_.Exception.Message
 }

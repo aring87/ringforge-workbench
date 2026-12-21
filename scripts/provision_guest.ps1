@@ -105,11 +105,17 @@ $receipt = [ordered]@{
   #: "PT0S" means none. Empty if the task could not be read.
   agent_task_time_limit = ""
   #: From `guest_disable_update_restarts.ps1`, run as SYSTEM: true when
-  #: UsoSvc and wuauserv are disabled and the orchestrator's tasks are off.
+  #: UsoSvc and wuauserv are disabled and locked, and the orchestrator's
+  #: tasks are off.
   update_restarts_off   = $false
   update_tasks_disabled = 0
   update_tasks_failed   = @()
   update_services       = $null
+  #: Per service: "locked" when a change of its start type, tried as SYSTEM,
+  #: was refused; and the descriptor from before, which undoes it.
+  update_service_locks  = $null
+  #: Whether Secure Boot servicing has a restart waiting. Recorded only.
+  secureboot_servicing  = $null
   ok            = $false
   error         = ""
 }
@@ -384,6 +390,8 @@ try {
       $receipt.update_tasks_disabled = @($upd.tasks_disabled).Count
       $receipt.update_tasks_failed = @($upd.tasks_failed)
       $receipt.update_services = $upd.services
+      $receipt.update_service_locks = $upd.service_locks
+      $receipt.secureboot_servicing = $upd.secureboot
       $receipt.update_restarts_off = [bool]$upd.ok
     } catch {
       Warn "could not disable the update tasks and services: $($_.Exception.Message)"
