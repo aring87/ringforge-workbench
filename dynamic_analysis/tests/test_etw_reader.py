@@ -16,7 +16,9 @@ ROADMAP Step 5, ETW for Procmon. Two kinds of test.
 from __future__ import annotations
 
 import ctypes
+import gc
 import os
+import random
 import struct
 import sys
 import tempfile
@@ -137,6 +139,50 @@ class RealEtlTests(unittest.TestCase):
         self.assertEqual([e.provider_id for e in seen], [self.provider])
         self.assertEqual(summary["skipped"], summary["events"] - 1)
 
+    def test_want_is_asked_once_for_each_kind(self):
+        asked = []
+        summary = r.read_etl(self.path, lambda event: None, want=lambda *kind: asked.append(kind) or False)
+        self.assertEqual(len(asked), len(set(asked)))
+        self.assertEqual(summary["skipped"], summary["events"])
+        self.assertEqual(summary["kinds"], 0, "an unwanted kind's layout is never asked for")
+
+    def test_an_event_that_fails_is_counted_and_reading_goes_on(self):
+        seen = []
+
+        def on_event(event):
+            seen.append(event)
+            raise ValueError("no")
+
+        summary = r.read_etl(self.path, on_event)
+        self.assertEqual(len(seen), summary["events"])
+        self.assertEqual(summary["callback_errors"], summary["events"])
+        self.assertEqual(summary["callback_error_examples"][0], "ValueError: no")
+
+    def test_the_collector_is_left_as_it_was_found(self):
+        during = []
+        r.read_etl(self.path, lambda event: during.append(gc.isenabled()))
+        self.assertEqual(set(during), {False})
+        self.assertTrue(gc.isenabled())
+        gc.disable()
+        try:
+            r.read_etl(self.path, lambda event: None)
+            self.assertFalse(gc.isenabled())
+        finally:
+            gc.enable()
+
+    def test_the_offsets_read_are_the_structures(self):
+        record = r.EVENT_RECORD()
+        header = record.EventHeader
+        header.Flags, header.ThreadId, header.ProcessId, header.TimeStamp = 0x20, 11, 0xFFFFFFFF, 1 << 60
+        ctypes.memmove(ctypes.byref(header.ProviderId), bytes(range(16)), 16)
+        descriptor = header.EventDescriptor
+        descriptor.Id, descriptor.Version, descriptor.Channel = 5861, 3, 9
+        descriptor.Level, descriptor.Opcode = 4, 64
+        record.UserDataLength, record.UserData = 77, 0x1122334455667788
+        raw = bytes(record)
+        self.assertEqual(r._RECORD.unpack_from(raw), (0x20, 11, 0xFFFFFFFF, 1 << 60, 77, 0x1122334455667788))
+        self.assertEqual(r._KIND_PARTS.unpack(raw[r._KIND]), (bytes(range(16)), 5861, 3, 9, 4, 64))
+
     def test_a_missing_file_is_an_error(self):
         with self.assertRaises(r.EtlError):
             r.events(self.path.with_name("nothing.etl"))
@@ -192,6 +238,63 @@ class FieldTests(unittest.TestCase):
                                            struct.pack("<I", 1) + b"\0\0", 8)
         self.assertFalse(complete)
         self.assertEqual(values, {"A": 1})
+
+    def test_a_wide_string_ends_on_a_character(self):
+        # U+0100 then U+0041 puts two zero bytes side by side, across characters.
+        data = "\u4100\u0041\u0100".encode("utf-16-le")
+        self.assertIn(b"\0\0", "a\u0100".encode("utf-16-le"))
+        for text in ("", "a", "a\u0100b", "\u0100", "a\u0100"):
+            with self.subTest(text=text):
+                raw = b"\x07" + text.encode("utf-16-le") + b"\0\0" + b"zz"
+                self.assertEqual(r._read_wide(raw, 1), (text, len(raw) - 2))
+        self.assertEqual(r._read_wide(data, 0), ("\u4100\u0041\u0100", len(data)), "unterminated: all of it")
+        self.assertEqual(r._read_wide(b"ab", 5), ("", 2))
+
+
+class CompiledFieldTests(unittest.TestCase):
+    """`compile_fields` is only a faster way to `decode_fields`' answer."""
+
+    def check(self, schema, data, pointer=8):
+        slow, complete = r.decode_fields(schema, data, pointer)
+        fast = r.compile_fields(schema, pointer)(data)
+        if complete:
+            self.assertEqual(repr(list(fast.items())), repr(list(slow.items())))
+        else:
+            self.assertIsNone(fast, "an event cut short goes to decode_fields")
+        return complete
+
+    def test_the_kernels_own_layouts(self):
+        create = _schema(_field("IrpPtr", r.T_POINTER), _field("FileObject", r.T_POINTER), _field("TTID", r.T_UINT32),
+                         _field("CreateOptions", r.T_UINT32), _field("FileAttributes", r.T_UINT32),
+                         _field("ShareAccess", r.T_UINT32), _field("OpenPath", r.T_UNICODESTRING))
+        for pointer, code in ((8, "Q"), (4, "I")):
+            data = struct.pack(f"<{code}{code}IIII", 1, 2, 3, 4, 5, 6) + "C:\\a".encode("utf-16-le") + b"\0\0"
+            self.assertTrue(self.check(create, data, pointer))
+            for cut in range(0, len(data) - 2):
+                self.check(create, data[:cut], pointer)
+
+    def test_a_boolean_stays_a_boolean(self):
+        schema = _schema(_field("A", r.T_UINT32), _field("On", r.T_BOOLEAN), _field("B", r.T_UINT16))
+        data = struct.pack("<IIH", 1, 2, 3)
+        self.assertTrue(self.check(schema, data))
+        self.assertIs(r.compile_fields(schema, 8)(data)["On"], True)
+
+    def test_layouts_of_every_type_at_random(self):
+        rng = random.Random(20261223)
+        kinds = [value for name, value in vars(r).items() if name.startswith("T_") and isinstance(value, int)]
+        complete = 0
+        for _ in range(4000):
+            fields = []
+            for index in range(rng.randint(1, 7)):
+                kind = rng.choice(kinds if rng.random() < 0.4 else [r.T_UINT32, r.T_POINTER, r.T_UNICODESTRING])
+                count = 1 if rng.random() < 0.85 else rng.randint(0, 3)
+                flags = r.PROPERTY_PARAM_FIXED_COUNT if rng.random() < 0.05 else 0
+                fields.append(_field(f"F{index % 5}", kind, flags=flags, count=count,
+                                     length=rng.choice((0, 0, 0, 2, 5))))
+            data = bytes(rng.choice((0, 0, 1, 65, 255)) for _ in range(rng.randint(0, 90)))
+            complete += self.check(_schema(*fields), data, rng.choice((4, 8)))
+        self.assertGreater(complete, 500, "both outcomes have to be exercised")
+        self.assertLess(complete, 3500)
 
 
 if __name__ == "__main__":

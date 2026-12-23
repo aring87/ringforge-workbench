@@ -48,6 +48,7 @@ from __future__ import annotations
 
 import bisect
 import datetime
+import functools
 import re
 from collections import Counter
 from pathlib import Path
@@ -86,11 +87,15 @@ def _base(path: object) -> str:
     return str(path or "").replace("/", "\\").rsplit("\\", 1)[-1].lower()
 
 
+@functools.lru_cache(maxsize=ea.CACHED)
+def _iso_second(seconds: int) -> str:
+    return datetime.datetime.fromtimestamp(seconds, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
+
+
 def iso_time(filetime: int) -> str:
     """Sysmon's System/TimeCreated: UTC, to the 100 ns, with a Z."""
     seconds, hundreds = divmod(filetime - ea.FILETIME_UNIX_EPOCH, 10_000_000)
-    moment = datetime.datetime.fromtimestamp(seconds, datetime.timezone.utc)
-    return moment.strftime("%Y-%m-%dT%H:%M:%S") + f".{hundreds:07d}Z"
+    return f"{_iso_second(seconds)}.{hundreds:07d}Z"
 
 
 def utc_time(filetime: int) -> str:
@@ -134,6 +139,8 @@ class SysmonConverter:
         self.terminating: set[int] = set()
         self.made: list[tuple[int, dict[str, Any]]] = []
         self.counts: Counter = Counter()
+        # Asked of every event fed, and the same for every event of a kind.
+        self._activity_wants = functools.lru_cache(maxsize=None)(self.activity.want)
         self._dns_seen: set[tuple] = set()
 
     # -- the kernel trace ----------------------------------------------------
@@ -151,7 +158,7 @@ class SysmonConverter:
 
     def feed_kernel(self, event: etw_reader.EtwEvent) -> None:
         number = event.event_id or event.opcode
-        if self.activity.want(event.provider_id, number, event.version):
+        if self._activity_wants(event.provider_id, number, event.version):
             self.activity.feed(event)
         if event.provider_id == ea.PROCESS_GUID:
             self._process(event)

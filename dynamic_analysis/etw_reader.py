@@ -14,6 +14,19 @@ every event is the slow part. The fields are then read from the event's bytes
 here, by their TDH input type. `TdhFormatProperty` is not used per event; the
 tests use it to check this reading.
 
+**Fast enough for a run's trace** (23 Dec). A guest run records 6 to 20 million
+events, so what each one costs is the cost of the whole conversion:
+
+* the callback takes the record's address and reads the few header bytes it
+  needs, instead of building a `ctypes` object for every nested structure;
+* everything that is the same for one kind of event -- whether it is wanted,
+  its layout, its names -- is looked up once and kept under the header's own
+  bytes, so an unwanted event costs one dictionary lookup;
+* each layout is turned into a few `struct` reads (`compile_fields`). Anything
+  those cannot read, a truncated event above all, goes to `decode_fields`,
+  which reads every layout and says what a decoded event is. The tests hold
+  the two to the same answer.
+
 Reading an ETL needs no elevation; recording one does.
 
 Nothing here raises on one malformed event: a field that cannot be read ends
@@ -24,6 +37,7 @@ from __future__ import annotations
 
 import ctypes
 import ctypes.wintypes as wt
+import gc
 import struct
 import uuid
 from pathlib import Path
@@ -93,7 +107,8 @@ class TRACE_LOGFILE_HEADER(ctypes.Structure):
                 ("StartTime", ctypes.c_int64), ("ReservedFlags", wt.ULONG), ("BuffersLost", wt.ULONG)]
 
 
-EVENT_RECORD_CALLBACK = ctypes.WINFUNCTYPE(None, ctypes.POINTER(EVENT_RECORD))
+# The record as an address: `read_etl` reads the bytes it wants from there.
+EVENT_RECORD_CALLBACK = ctypes.WINFUNCTYPE(None, ctypes.c_void_p)
 BUFFER_CALLBACK = ctypes.WINFUNCTYPE(wt.ULONG, ctypes.c_void_p)
 
 
@@ -228,6 +243,16 @@ class _Truncated(Exception):
     pass
 
 
+def _read_wide(data: bytes, offset: int) -> tuple[str, int]:
+    """A null-terminated UTF-16 string at `offset`, and the offset after it."""
+    end = data.find(b"\0\0", offset)
+    while end >= 0 and (end - offset) & 1:      # the high byte of one character and the low byte of the next
+        end = data.find(b"\0\0", end + 1)
+    if end < 0:                                 # unterminated: the rest of the event
+        return data[offset:].decode("utf-16-le", errors="replace"), len(data)
+    return data[offset:end].decode("utf-16-le", errors="replace"), end + 2
+
+
 def _read_value(data: bytes, offset: int, in_type: int, length: int, pointer: int) -> tuple[Any, int]:
     """(value, next offset) for one scalar or string at `offset`."""
     if in_type in _FIXED:
@@ -247,12 +272,7 @@ def _read_value(data: bytes, offset: int, in_type: int, length: int, pointer: in
         if length:
             raw = data[offset:offset + 2 * length]
             return raw.decode("utf-16-le", errors="replace").split("\0", 1)[0], offset + 2 * length
-        end = offset
-        while end + 1 < len(data) and data[end:end + 2] != b"\0\0":
-            end += 2
-        if end + 1 >= len(data):  # unterminated: the rest of the event
-            return data[offset:].decode("utf-16-le", errors="replace"), len(data)
-        return data[offset:end].decode("utf-16-le", errors="replace"), end + 2
+        return _read_wide(data, offset)
     if in_type == T_ANSISTRING:
         if length:
             raw = data[offset:offset + length]
@@ -364,9 +384,84 @@ def _read_field(fields: list[Field], index: int, data: bytes, offset: int, point
     return offset
 
 
+def _plain(field: Field) -> bool:
+    """One value of a type, with nothing about it taken from another field."""
+    return field.count == 1 and not field.flags & (PROPERTY_STRUCT | PROPERTY_PARAM_COUNT
+                                                   | PROPERTY_PARAM_FIXED_COUNT | PROPERTY_PARAM_LENGTH)
+
+
+def compile_fields(schema: Schema, pointer: int) -> Callable[[bytes], Optional[dict[str, Any]]]:
+    """A reader for one layout: an event's bytes to its fields, or None.
+
+    Neighbouring fixed-size fields are read by one `struct`, and a
+    null-terminated wide string by `_read_wide`: between them, every event the
+    converters take in bulk. Any other field is read as `decode_fields` reads
+    it. None means this event has to go to `decode_fields`, which keeps what a
+    truncated event does hold.
+    """
+    codes = {kind: fmt[1] for kind, fmt in _FIXED.items() if kind != T_BOOLEAN}
+    codes[T_POINTER] = codes[T_SIZET] = {4: "I", 8: "Q"}[pointer]
+    fields = schema.fields
+    steps: list[tuple] = []                     # (names, struct's unpack_from, size) or (name or None, None, index)
+    index = 0
+    while index < schema.top_level:
+        run = index
+        while run < schema.top_level and _plain(fields[run]) and fields[run].in_type in codes:
+            run += 1
+        if run > index:
+            fixed = struct.Struct("<" + "".join(codes[field.in_type] for field in fields[index:run]))
+            steps.append((tuple(field.name for field in fields[index:run]), fixed.unpack_from, fixed.size))
+            index = run
+            continue
+        field = fields[index]
+        wide = _plain(field) and field.in_type == T_UNICODESTRING and not field.length
+        steps.append((field.name if wide else None, None, index))
+        index += 1
+
+    def decode(data: bytes) -> Optional[dict[str, Any]]:
+        values: dict[str, Any] = {}
+        offset, end = 0, len(data)
+        for names, unpack, size in steps:
+            if unpack is not None:
+                if offset + size > end:
+                    return None
+                values.update(zip(names, unpack(data, offset)))
+                offset += size
+            elif names is not None:
+                values[names], offset = _read_wide(data, offset)
+            else:
+                try:
+                    offset = _read_field(fields, size, data, offset, pointer, values)
+                except _Truncated:
+                    return None
+        return values
+
+    return decode
+
+
 # ---------------------------------------------------------------------------
 # Reading a file
 # ---------------------------------------------------------------------------
+
+# Where `read_etl` finds things in an EVENT_RECORD (x64; the tests check these
+# against the structures above). The kind is the provider and the start of the
+# descriptor: id, version, channel, level and opcode.
+_KIND = slice(24, 46)
+_KIND_PARTS = struct.Struct("<16sHBBBB")
+# Flags; thread, process, time; the length and address of the event's data.
+_RECORD = struct.Struct("<4xH2xIIq62xH8xQ")
+
+
+class _Kind:
+    """What is the same for every event of one kind."""
+    __slots__ = ("wanted", "provider_id", "event_id", "version", "opcode", "schema", "decoders")
+
+    def __init__(self, provider_id, event_id, version, opcode, wanted):
+        self.provider_id, self.event_id, self.version, self.opcode = provider_id, event_id, version, opcode
+        self.wanted = wanted
+        self.schema: Optional[Schema] = None
+        self.decoders: dict[int, Callable[[bytes], Optional[dict[str, Any]]]] = {}
+
 
 class EtwEvent:
     """One event: its header, its kind's names and its decoded fields."""
@@ -382,8 +477,9 @@ def read_etl(path: str | Path, on_event: Callable[[EtwEvent], None],
     """Call `on_event` for every event in the file, in order.
 
     `want(provider_id, event_id_or_opcode, version)` may skip events before
-    they are decoded, which is most of the cost. Returns counts and the file's
-    header facts.
+    they are decoded, which is most of the cost. It is asked once for each kind
+    of event, so its answer has to depend on nothing but its arguments. Returns
+    counts and the file's header facts.
     """
     if advapi is None:
         raise EtlError("ETL files can only be read on Windows")
@@ -392,30 +488,50 @@ def read_etl(path: str | Path, on_event: Callable[[EtwEvent], None],
         raise EtlError(f"no such trace: {path}")
 
     schemas: dict[tuple, Optional[Schema]] = {}
+    kinds: dict[bytes, _Kind] = {}
+    views: dict[int, Any] = {}
     counts = {"events": 0, "decoded": 0, "incomplete": 0, "no_schema": 0, "skipped": 0, "callback_errors": 0}
     error_seen: list[str] = []
+    events = skipped = decoded = 0              # counted here, not in the dictionary: they are every event's
 
-    def callback(record_pointer):
-        try:
-            record = record_pointer.contents
-            header = record.EventHeader
-            descriptor = header.EventDescriptor
-            counts["events"] += 1
-            provider_id = header.ProviderId.text()
+    def new_kind(raw: bytes, address: int) -> _Kind:
+        provider, event_id, version, _channel, _level, opcode = _KIND_PARTS.unpack(raw)
+        provider_id = str(uuid.UUID(bytes_le=provider))
+        kind = _Kind(provider_id, event_id, version, opcode,
+                     want is None or bool(want(provider_id, event_id or opcode, version)))
+        if kind.wanted:
             # Classic (MOF) events are told apart by opcode and version, manifest
             # ones by event id and version; the key covers both.
-            key = (provider_id, descriptor.Id, descriptor.Opcode, descriptor.Version)
-            if want is not None and not want(provider_id, descriptor.Id or descriptor.Opcode, descriptor.Version):
-                counts["skipped"] += 1
-                return
+            key = (provider_id, event_id, opcode, version)
             if key not in schemas:
-                schemas[key] = _schema(record)
-            schema = schemas[key]
+                schemas[key] = _schema(EVENT_RECORD.from_address(address))
+            kind.schema = schemas[key]
+        kinds[raw] = kind
+        return kind
+
+    def callback(address):
+        nonlocal events, skipped, decoded
+        try:
+            events += 1
+            # The same record is filled in again for each event, so its few
+            # addresses are kept as views of whatever is there now.
+            record = views.get(address)
+            if record is None:
+                if len(views) >= 64:
+                    views.clear()
+                record = views[address] = (ctypes.c_char * ctypes.sizeof(EVENT_RECORD)).from_address(address)
+            raw = record[_KIND]
+            kind = kinds.get(raw) or new_kind(raw, address)
+            if not kind.wanted:
+                skipped += 1
+                return
+            flags, thread_id, process_id, timestamp, length, user_data = _RECORD.unpack_from(record)
+            schema = kind.schema
             event = EtwEvent()
-            event.provider_id = provider_id
-            event.event_id, event.version, event.opcode = descriptor.Id, descriptor.Version, descriptor.Opcode
-            event.process_id, event.thread_id = header.ProcessId, header.ThreadId
-            event.timestamp = header.TimeStamp
+            event.provider_id = kind.provider_id
+            event.event_id, event.version, event.opcode = kind.event_id, kind.version, kind.opcode
+            event.process_id, event.thread_id = process_id, thread_id
+            event.timestamp = timestamp
             if schema is None:
                 counts["no_schema"] += 1
                 event.provider = event.task = event.opcode_name = event.event_name = ""
@@ -423,10 +539,21 @@ def read_etl(path: str | Path, on_event: Callable[[EtwEvent], None],
             else:
                 event.provider, event.task = schema.provider, schema.task
                 event.opcode_name, event.event_name = schema.opcode_name, schema.event_name
-                pointer = 4 if header.Flags & EVENT_HEADER_FLAG_32_BIT_HEADER else 8
-                data = ctypes.string_at(record.UserData, record.UserDataLength) if record.UserDataLength else b""
-                event.fields, event.complete = decode_fields(schema, data, pointer)
-                counts["decoded" if event.complete else "incomplete"] += 1
+                pointer = 4 if flags & EVENT_HEADER_FLAG_32_BIT_HEADER else 8
+                decode = kind.decoders.get(pointer)
+                if decode is None:
+                    decode = kind.decoders[pointer] = compile_fields(schema, pointer)
+                data = ctypes.string_at(user_data, length) if length else b""
+                fields = decode(data)
+                if fields is not None:
+                    event.fields, event.complete = fields, True
+                    decoded += 1
+                else:
+                    event.fields, event.complete = decode_fields(schema, data, pointer)
+                    if event.complete:
+                        decoded += 1
+                    else:
+                        counts["incomplete"] += 1
             on_event(event)
         except Exception as error:  # noqa: BLE001 -- one event must not end the file
             counts["callback_errors"] += 1
@@ -441,11 +568,18 @@ def read_etl(path: str | Path, on_event: Callable[[EtwEvent], None],
     handle = advapi.OpenTraceW(ctypes.byref(logfile))
     if handle == INVALID_PROCESSTRACE_HANDLE:
         raise EtlError(f"OpenTrace failed for {path}: win32 error {ctypes.get_last_error()}")
+    # A run's trace leaves millions of rows behind and no cycles among them, so
+    # the collector would walk them again and again and free nothing.
+    collecting = gc.isenabled()
+    gc.disable()
     try:
         handles = (ctypes.c_uint64 * 1)(handle)
         status = advapi.ProcessTrace(handles, 1, None, None)
     finally:
+        if collecting:
+            gc.enable()
         advapi.CloseTrace(handle)
+    counts.update(events=events, skipped=skipped, decoded=decoded)
     header = logfile.LogfileHeader
     return {
         "path": str(path),

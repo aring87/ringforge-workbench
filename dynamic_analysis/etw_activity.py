@@ -45,13 +45,16 @@ import bisect
 import csv
 import ctypes
 import datetime
+import functools
+import gc
+import operator
 import re
 import socket
 import struct
 import sys
 from collections import Counter
 from pathlib import Path
-from typing import Any, Iterable, Optional
+from typing import Any, Callable, Iterable, Iterator, Optional
 
 from dynamic_analysis import etw_reader
 
@@ -172,6 +175,13 @@ EVENT_CLASSES = {"Process": "Process", "Load Image": "Process", "TCP": "Network"
                  "Reg": "Registry"}
 
 
+#: How many answers each of the caches below keeps. A run's trace makes millions
+#: of rows from a few thousand paths, results and seconds, so the same few
+#: questions are asked again and again; the bound is for the trace that differs.
+CACHED = 1 << 16
+
+
+@functools.lru_cache(maxsize=CACHED)
 def event_class(operation: str) -> str:
     for prefix, name in EVENT_CLASSES.items():
         if operation.startswith(prefix):
@@ -183,6 +193,7 @@ def _flags(value: int, table) -> list[str]:
     return [name for bit, name in table if value & bit]
 
 
+@functools.lru_cache(maxsize=CACHED)
 def result_text(status: Optional[int]) -> str:
     if status is None:
         return ""
@@ -190,13 +201,31 @@ def result_text(status: Optional[int]) -> str:
     return RESULTS.get(status, f"0x{status:08X}")
 
 
-def time_of_day(filetime: int) -> str:
-    """Procmon's `Time of Day`: local, 12-hour, to the 100 ns."""
-    since_epoch = filetime - FILETIME_UNIX_EPOCH
-    seconds, hundreds = divmod(since_epoch, 10_000_000)
+@functools.lru_cache(maxsize=CACHED)
+def _second_of_day(seconds: int) -> tuple[str, str]:
+    """The parts of `time_of_day` that a whole second shares."""
     moment = datetime.datetime.fromtimestamp(seconds)
     hour = moment.hour % 12 or 12
-    return f"{hour}:{moment.minute:02d}:{moment.second:02d}.{hundreds:07d} {'AM' if moment.hour < 12 else 'PM'}"
+    return f"{hour}:{moment.minute:02d}:{moment.second:02d}.", " AM" if moment.hour < 12 else " PM"
+
+
+def time_of_day(filetime: int) -> str:
+    """Procmon's `Time of Day`: local, 12-hour, to the 100 ns."""
+    seconds, hundreds = divmod(filetime - FILETIME_UNIX_EPOCH, 10_000_000)
+    clock, half = _second_of_day(seconds)
+    return f"{clock}{hundreds:07d}{half}"
+
+
+@functools.lru_cache(maxsize=CACHED)
+def _create_detail(options: int, file_attributes: int, share_access: int) -> str:
+    """A CreateFile's Detail, but for the OpenResult its completion brings."""
+    disposition = DISPOSITIONS.get(options >> 24, str(options >> 24))
+    attributes = _flags(file_attributes, ATTRIBUTES)
+    share = _flags(share_access, SHARE_MODES)
+    return (f"Disposition: {disposition}, "
+            f"Options: {', '.join(_flags(options & 0xFFFFFF, CREATE_OPTIONS))}, "
+            f"Attributes: {''.join(attributes) or 'n/a'}, "
+            f"ShareMode: {', '.join(share) or 'None'}")
 
 
 def _ipv4(value: Any) -> str:
@@ -263,12 +292,15 @@ class PathTranslator:
                       (fr"\REGISTRY\USER\{user_sid}", "HKCU")]
         roots.append((r"\REGISTRY\USER", "HKU"))
         self.registry_roots = roots
+        self.file = functools.lru_cache(maxsize=CACHED)(self._file)
+        self.registry = functools.lru_cache(maxsize=CACHED)(self._registry)
+        self.registry_key = functools.lru_cache(maxsize=CACHED)(self._registry_key)
 
     @classmethod
     def for_this_machine(cls) -> "PathTranslator":
         return cls(local_devices(), current_user_sid(), current_control_set())
 
-    def file(self, path: str) -> str:
+    def _file(self, path: str) -> str:
         if not path:
             return ""
         trailing = path.endswith("\\")
@@ -285,7 +317,7 @@ class PathTranslator:
             return "\\" + rest
         return path
 
-    def registry(self, path: str) -> str:
+    def _registry(self, path: str) -> str:
         if not path:
             return ""
         for prefix, root in self.registry_roots:
@@ -293,6 +325,10 @@ class PathTranslator:
             if rest is not None:
                 return root + rest
         return path
+
+    def _registry_key(self, path: str) -> str:
+        """A key's kernel name as Procmon shows it."""
+        return self._registry(key_path(path))
 
 
 def key_path(path: str) -> str:
@@ -561,13 +597,8 @@ class Converter:
             options = int(fields.get("CreateOptions", 0) or 0)
             row = self._row(event, event.process_id, "CreateFile", path=path)
             if row is not None:
-                disposition = DISPOSITIONS.get(options >> 24, str(options >> 24))
-                attributes = _flags(int(fields.get("FileAttributes", 0) or 0), ATTRIBUTES)
-                share = _flags(int(fields.get("ShareAccess", 0) or 0), SHARE_MODES)
-                row.detail = (f"Disposition: {disposition}, "
-                              f"Options: {', '.join(_flags(options & 0xFFFFFF, CREATE_OPTIONS))}, "
-                              f"Attributes: {''.join(attributes) or 'n/a'}, "
-                              f"ShareMode: {', '.join(share) or 'None'}")
+                row.detail = _create_detail(options, int(fields.get("FileAttributes", 0) or 0),
+                                            int(fields.get("ShareAccess", 0) or 0))
                 self.pending[fields.get("IrpPtr")] = row
         elif opcode == FILE_CLOSE:
             self.file_objects.pop(fields.get("FileObject"), None)
@@ -633,7 +664,7 @@ class Converter:
         result = result_text(int(fields.get("Status", 0) or 0))
         if opcode in REGISTRY_KEY_OPENS:
             if handle == 0:
-                self._row(event, event.process_id, operation, path=self.paths.registry(key_path(name)),
+                self._row(event, event.process_id, operation, path=self.paths.registry_key(name),
                           result=result)
             else:
                 self._row(event, event.process_id, operation, ref=("kcb", handle, name), result=result)
@@ -668,9 +699,9 @@ class Converter:
                 self.counts["registry_key_unnamed"] += 1
                 key = f"\\REGISTRY\\<key 0x{handle:x}>"
             if row.operation in ("RegCreateKey", "RegOpenKey"):
-                return self.paths.registry(key_path(key + "\\" + rest))
+                return self.paths.registry_key(key + "\\" + rest)
             # A value's name is kept as it is: it may hold backslashes.
-            return self.paths.registry(key_path(key)) + ("\\" + rest if rest else "")
+            return self.paths.registry_key(key) + ("\\" + rest if rest else "")
         if kind == "file_key":
             name = self.file_keys.name_at(row.ref[1], row.sequence)
             if name is None:
@@ -687,7 +718,11 @@ class Converter:
 
     def finish(self) -> list[dict[str, str]]:
         """The rows, in event order, as Procmon's columns."""
-        out = []
+        return list(self.finished())
+
+    def finished(self) -> Iterator[dict[str, str]]:
+        """`finish`, a row at a time: a run's trace can make five million, and
+        as dictionaries they need far more memory than as `_Row`s."""
         for row in self.rows:
             path = self._resolve(row) if row.ref is not None else row.path
             detail = row.detail
@@ -700,7 +735,7 @@ class Converter:
             if name is None:
                 self.counts["process_unnamed"] += 1
                 name = ""
-            out.append({
+            yield {
                 "Time of Day": time_of_day(row.timestamp),
                 "Process Name": name,
                 "PID": str(row.pid),
@@ -711,8 +746,7 @@ class Converter:
                 # Not a Procmon column (the CSV writes only those): the event's
                 # own time, for `etw_sysmon` to line rows up with other traces.
                 "_filetime": row.timestamp,
-            })
-        return out
+            }
 
 
 # ---------------------------------------------------------------------------
@@ -723,10 +757,8 @@ class Converter:
 _FILTER_COLUMNS = {40053: "Process Name", 40055: "Operation", 40056: "Result", 40071: "Path", 40082: "Event Class"}
 
 
-def _matches(rule, value: str) -> bool:
-    expected = str(rule.value).lower()
-    actual = value.lower()
-    relation = rule.relation
+def _matches(relation: int, expected: str, actual: str) -> bool:
+    """One rule's comparison, both sides already lower case."""
     if relation == 0:
         return actual == expected
     if relation == 1:
@@ -742,45 +774,91 @@ def _matches(rule, value: str) -> bool:
     return False
 
 
-def passes_filter(rules, row: dict[str, str]) -> bool:
+class RowFilter:
     """Procmon's rule: no exclude rule matches, and for each column that has
     include rules, one of them does.
+
+    So each column answers for itself, from its own rules and the row's value
+    in it, and a row passes when every column says yes. The answers are kept
+    per value, because the same few names, operations and paths come in
+    millions of rows.
 
     One measured exception to keep in mind: the shipped configs exclude
     results beginning ``FAST IO``, yet Procmon's export on 4 Dec held five
     ``FAST IO DISALLOWED`` writes. The kernel trace has no fast-I/O failures to
     filter, so the difference cannot arise here.
     """
-    includes: dict[int, bool] = {}
-    for rule in rules:
-        column = _FILTER_COLUMNS.get(rule.column)
-        if column is None:
-            continue
-        value = event_class(row["Operation"]) if column == "Event Class" else row.get(column, "")
-        matched = _matches(rule, value)
-        if rule.action == 0:
-            if matched:
+
+    def __init__(self, rules: Iterable):
+        by_column: dict[str, list[tuple[bool, int, str]]] = {}
+        for rule in rules:
+            column = _FILTER_COLUMNS.get(rule.column)
+            if column is not None:
+                by_column.setdefault(column, []).append((rule.action == 0, rule.relation, str(rule.value).lower()))
+        self._columns = [(column, functools.lru_cache(maxsize=CACHED)(functools.partial(self._allows, column, tests)))
+                         for column, tests in by_column.items()]
+
+    @staticmethod
+    def _allows(column: str, tests: list[tuple[bool, int, str]], value: str) -> bool:
+        """`value` is the row's, or for the event class, the row's operation."""
+        actual = (event_class(value) if column == "Event Class" else value).lower()
+        included: Optional[bool] = None
+        for excludes, relation, expected in tests:
+            matched = _matches(relation, expected, actual)
+            if excludes:
+                if matched:
+                    return False
+            else:
+                included = bool(included) or matched
+        return included is not False
+
+    def passes(self, row: dict[str, str]) -> bool:
+        for column, allows in self._columns:
+            if not allows(row["Operation"] if column == "Event Class" else row.get(column, "")):
                 return False
-        else:
-            includes[rule.column] = includes.get(rule.column, False) or matched
-    return all(includes.values())
+        return True
+
+
+def passes_filter(rules, row: dict[str, str]) -> bool:
+    """`RowFilter` for one row."""
+    return RowFilter(rules).passes(row)
 
 
 # ---------------------------------------------------------------------------
 # The whole job
 # ---------------------------------------------------------------------------
 
-def convert(etl_path: str | Path, rules: Optional[list] = None,
-            paths: Optional[PathTranslator] = None) -> tuple[list[dict[str, str]], dict[str, Any]]:
-    """Rows from a kernel trace, through `rules` (procmon_config.FilterRule)."""
+def _converted(etl_path: str | Path, rules: Optional[list], paths: Optional[PathTranslator],
+               take: Callable[[Iterator[dict[str, str]]], Any]) -> tuple[Any, dict[str, Any]]:
+    """What `take` makes of the rows that pass `rules`, handed over one at a
+    time, and the conversion's counts."""
     from dynamic_analysis import procmon_config
 
     rules = list(rules or [])
     included = procmon_config.included_operations(rules) if rules else []
     converter = Converter(paths or PathTranslator.for_this_machine(), included or None)
     summary = etw_reader.read_etl(etl_path, converter.feed, want=converter.want)
-    rows = converter.finish()
-    kept = [row for row in rows if passes_filter(rules, row)] if rules else rows
+    passes = RowFilter(rules).passes
+    made = 0
+    operations: Counter = Counter()
+
+    def kept() -> Iterator[dict[str, str]]:
+        nonlocal made
+        for row in converter.finished():
+            made += 1
+            if passes(row):
+                operations[row["Operation"]] += 1
+                yield row
+
+    # The rows are all alive and hold no cycles: nothing for the collector to
+    # find, and millions of objects for it to look at (`etw_reader.read_etl`).
+    collecting = gc.isenabled()
+    gc.disable()
+    try:
+        taken = take(kept())
+    finally:
+        if collecting:
+            gc.enable()
     stats = {
         "events": summary["events"],
         "decoded": summary["decoded"],
@@ -788,12 +866,18 @@ def convert(etl_path: str | Path, rules: Optional[list] = None,
         "events_lost": summary["events_lost"],
         "buffers_lost": summary["buffers_lost"],
         "callback_errors": summary["callback_errors"],
-        "rows_made": len(rows),
-        "rows_kept": len(kept),
-        "operations": dict(Counter(row["Operation"] for row in kept)),
+        "rows_made": made,
+        "rows_kept": sum(operations.values()),
+        "operations": dict(operations),
         **dict(converter.counts),
     }
-    return kept, stats
+    return taken, stats
+
+
+def convert(etl_path: str | Path, rules: Optional[list] = None,
+            paths: Optional[PathTranslator] = None) -> tuple[list[dict[str, str]], dict[str, Any]]:
+    """Rows from a kernel trace, through `rules` (procmon_config.FilterRule)."""
+    return _converted(etl_path, rules, paths, list)
 
 
 def write_csv(rows: Iterable[dict[str, str]], csv_path: str | Path) -> None:
@@ -801,8 +885,7 @@ def write_csv(rows: Iterable[dict[str, str]], csv_path: str | Path) -> None:
     with open(csv_path, "w", encoding="utf-8-sig", newline="") as handle:
         writer = csv.writer(handle, quoting=csv.QUOTE_ALL, lineterminator="\r\n")
         writer.writerow(PROCMON_COLUMNS)
-        for row in rows:
-            writer.writerow([row[column] for column in PROCMON_COLUMNS])
+        writer.writerows(map(operator.itemgetter(*PROCMON_COLUMNS), rows))
 
 
 def etl_to_procmon_csv(etl_path: str | Path, csv_path: str | Path,
@@ -811,8 +894,7 @@ def etl_to_procmon_csv(etl_path: str | Path, csv_path: str | Path,
     from dynamic_analysis import procmon_config
 
     rules = procmon_config.read_filter_rules(config_path) if config_path else []
-    rows, stats = convert(etl_path, rules)
-    write_csv(rows, csv_path)
+    _, stats = _converted(etl_path, rules, None, lambda rows: write_csv(rows, csv_path))
     stats["config"] = str(config_path or "")
     return stats
 

@@ -10,6 +10,7 @@ which the test suite does not have.
 from __future__ import annotations
 
 import datetime
+import itertools
 import socket
 import struct
 import tempfile
@@ -306,6 +307,67 @@ class FilterTests(unittest.TestCase):
         self.assertFalse(ea.passes_filter(self.rules, row(Operation="ReadFile")))
         self.assertFalse(ea.passes_filter(self.rules, row(Operation="RegCloseKey")))
         self.assertTrue(ea.passes_filter([], row(Operation="ReadFile")))
+
+    def test_the_filter_is_procmons_rule_row_by_row(self):
+        """Every config's rules, each row asked of the rule as it is written
+        down, and of one `RowFilter` that has answered for the others."""
+        def matches(rule, actual):
+            expected = str(rule.value).lower()
+            return {0: actual == expected, 1: actual != expected, 4: actual.startswith(expected),
+                    5: actual.endswith(expected), 6: expected in actual,
+                    7: expected not in actual}.get(rule.relation, False)
+
+        def plainly(rules, row):
+            including: dict = {}
+            for rule in rules:
+                column = ea._FILTER_COLUMNS.get(rule.column)
+                if column is None:
+                    continue
+                value = ea.event_class(row["Operation"]) if column == "Event Class" else row.get(column, "")
+                if rule.action == 0:
+                    if matches(rule, value.lower()):
+                        return False
+                else:
+                    including[column] = including.get(column, False) or matches(rule, value.lower())
+            return all(including.values())
+
+        names = ("sample.exe", "Procmon64.exe", "PROCMON64.EXE", "System", "")
+        operations = ("CreateFile", "ReadFile", "RegSetValue", "RegCloseKey", "Process Create", "TCP Connect",
+                      "Load Image", "Nonsense")
+        places = (r"C:\x.exe", r"C:\pagefile.sys", r"C:\$Recycle.Bin\S-1\x.exe", r"HKLM\SOFTWARE\X", "")
+        results = ("SUCCESS", "NAME NOT FOUND", "FAST IO DISALLOWED", "")
+        answers = set()
+        for config in sorted(CONFIG.parent.glob("*.pmc")):
+            rules = procmon_config.read_filter_rules(config)
+            one = ea.RowFilter(rules)
+            for name, operation, place, result in itertools.product(names, operations, places, results):
+                row = {"Process Name": name, "Operation": operation, "Path": place, "Result": result}
+                expected = plainly(rules, row)
+                answers.add(expected)
+                self.assertEqual(one.passes(row), expected, (config.name, row))
+                self.assertEqual(one.passes(row), expected, "asked again")
+        self.assertEqual(answers, {True, False})
+
+    def test_an_include_and_an_exclude_on_one_column(self):
+        rule = lambda action, relation, value: type("Rule", (), {          # noqa: E731
+            "column": 40071, "action": action, "relation": relation, "value": value})()
+        both = [rule(1, 4, "C:\\"), rule(0, 5, ".tmp"), rule(1, 4, "HKLM")]
+        for path, passes in ((r"C:\a.exe", True), (r"C:\a.TMP", False), (r"hklm\x", True), (r"D:\a.exe", False)):
+            self.assertEqual(ea.passes_filter(both, {"Operation": "CreateFile", "Path": path}), passes, path)
+
+
+class RowsOneAtATimeTests(unittest.TestCase):
+    def test_finished_gives_finishs_rows(self):
+        rows, _ = workload().rows()
+        _, converter = workload().rows()
+        self.assertEqual(list(converter.finished()), rows)
+
+    def test_translators_do_not_share_their_answers(self):
+        path = VOLUME + r"\a.exe"
+        self.assertEqual(paths().file(path), r"C:\a.exe")
+        self.assertEqual(ea.PathTranslator({VOLUME: "E:"}).file(path), r"E:\a.exe")
+        self.assertEqual(paths().registry(rf"\REGISTRY\USER\{SID}\X"), r"HKCU\X")
+        self.assertEqual(ea.PathTranslator().registry(rf"\REGISTRY\USER\{SID}\X"), rf"HKU\{SID}\X")
 
 
 class NameTests(unittest.TestCase):
