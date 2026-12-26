@@ -22,6 +22,15 @@ replacement*):
   run's unmapped `cmd.exe` came the other way round, in the context of the
   process that did it -- which Sysmon's event does not name, so it is added
   as `TamperingProcessId`. 0 times in the busy 18 s.
+  The other way to hollow leaves the main image mapped: the creator writes
+  the payload elsewhere in a child it has made suspended and points the
+  child's thread at it. So a SetThreadContext by a process with a child that
+  has not begun to run is a 25 as well, with `CONTEXT_TYPE` as its Type. On
+  the held-out malware (201 runs, 26 Dec) the call came 9 to 45 ms after a
+  child's create 8 times, in the 5 runs whose unload never came, and Sysmon
+  had 8 of its 25 there; the 3 other runs with the call had no child to go
+  with it. That the child had not run could not be checked on those, whose
+  traces were gone; it is asked because .NET sets its own threads' contexts.
 * **22 DnsQuery** (156 runs): DNS-Client 3008, logged in the asking process
   with the status and the answers -- the event Sysmon's own 22 is made from.
 * **1, 5, 3, 11, 12, 13** -- process creates and exits, connects, file
@@ -37,9 +46,8 @@ replacement*):
 * **21 WMI binding**: WMI-Activity 5861. WMI persistence is read by the native
   Autoruns reader as well.
 * **SetThreadContext**, Kernel-Audit-API-Calls 4, under `ETW_ONLY_EVENTS`: it
-  names no target, and was the one such call in the host run, so it is
-  counted and never highlighted until a guest measurement says what it is
-  worth.
+  names no target, so on its own it is counted and never highlighted. With a
+  child just started it is evidence, as 25 above.
 
 Not here: 17/18 pipes (3 runs, low) -- the kernel trace logged no named-pipe
 opens at all -- and Sysmon's hashes, which nothing reads.
@@ -75,6 +83,17 @@ ACTIVITY_OPERATIONS = {"Process Create", "Process Start", "Process Exit", "Creat
                        "RegSetValue", "RegDeleteValue", "RegDeleteKey", "TCP Connect", "TCP Accept", "UDP Send"}
 
 SYSTEM_PIDS = (0, 4, ea.NO_PID)
+#: The System process's child that holds compressed memory. Windows makes its
+#: worker threads in whatever process touches memory at that moment, so each
+#: looked like a remote thread: 191 of 201 runs on 26 Dec.
+COMPRESSION_PROCESS = "memcompression"
+#: How long after starting a child its creator's SetThreadContext can be about
+#: it, in 100 ns: 30 s, against 45 ms at most on 26 Dec, provided the child has
+#: not begun to run. The create and the call come from two sessions, each with
+#: its own reading of the clock, hence the slack of 0.1 s.
+CONTEXT_WINDOW = 30 * 10_000_000
+CONTEXT_SLACK = 10_000_000 // 10
+CONTEXT_TYPE = "Thread context set by the creator"
 #: DNS-Client 3008 with ERROR_INVALID_PARAMETER: an attempt the client makes
 #: and abandons before the real query, seen before every lookup on 4 Dec.
 DNS_ABANDONED = 87
@@ -137,6 +156,13 @@ class SysmonConverter:
         self.started: set[int] = set()
         self.threads: Counter = Counter()
         self.terminating: set[int] = set()
+        self.compression: set[int] = set()
+        self.contexts: list[tuple[int, int]] = []
+        # Started and not yet running, and when each PID's processes began to:
+        # the kernel maps the executable and ntdll, the process loads the rest.
+        self.waiting: set[int] = set()
+        self.ran: dict[int, list[int]] = {}
+        self.tampered: list[tuple[int, int]] = []
         self.made: list[tuple[int, dict[str, Any]]] = []
         self.counts: Counter = Counter()
         # Asked of every event fed, and the same for every event of a kind.
@@ -172,8 +198,14 @@ class SysmonConverter:
         pid = int(fields.get("ProcessId", 0) or 0)
         if event.opcode in (1, 3):                                # Start, DCStart
             self.names[pid] = str(fields.get("ImageFileName", "") or "")
+            # Named so and System's own child: anything can carry the name.
+            if self.names[pid].lower() == COMPRESSION_PROCESS and int(fields.get("ParentId", 0) or 0) == 4:
+                self.compression.add(pid)
+            else:
+                self.compression.discard(pid)
             if event.opcode == 1:
                 self.started.add(pid)
+                self.waiting.add(pid)
                 self.threads[pid] = 0
                 self.terminating.discard(pid)
         elif event.opcode == 11:                                  # Terminate: teardown begins
@@ -186,6 +218,9 @@ class SysmonConverter:
         first = owner in self.started and self.threads[owner] == 0
         self.threads[owner] += 1
         if creator in SYSTEM_PIDS or owner in SYSTEM_PIDS or creator == owner or first:
+            return
+        if owner in self.compression:
+            self.counts["compression_threads_left_out"] += 1
             return
         self.counts["remote_threads"] += 1
         self._make(8, event.timestamp, creator, {
@@ -211,17 +246,23 @@ class SysmonConverter:
                 "Signature": "", "SignatureStatus": "", "SignatureLevel": str(level),
             })
             return
+        if event.opcode == 10 and pid in self.waiting and _base(path) not in (name, "ntdll.dll"):
+            self.waiting.discard(pid)
+            self.ran.setdefault(pid, []).append(event.timestamp)
         if event.opcode in (3, 10) and name and _base(path) == name:
             # DCStart: alive when the trace began, so this was its image from the start.
             self.images.add(pid, 0 if event.opcode == 3 else event.timestamp, path)
         elif event.opcode == 2 and name and _base(path) == name and pid not in SYSTEM_PIDS \
                 and pid not in self.terminating:
             self.counts["images_replaced"] += 1
-            self._make(25, event.timestamp, pid, {
-                "ProcessId": str(pid), "Image": path, "Type": "Image is replaced",
-                "TamperingProcessId": str(event.process_id),
-                "TamperingImage": self._image_of(event.process_id, event.timestamp),
-            })
+            self._tampering(event.timestamp, pid, path, "Image is replaced", event.process_id)
+
+    def _tampering(self, at: int, pid: int, image: str, kind: str, by: int) -> None:
+        self.tampered.append((pid, at))
+        self._make(25, at, pid, {
+            "ProcessId": str(pid), "Image": image, "Type": kind,
+            "TamperingProcessId": str(by), "TamperingImage": self._image_of(by, at),
+        })
 
     # -- the provider trace --------------------------------------------------
 
@@ -263,6 +304,7 @@ class SysmonConverter:
             })
         elif event.provider_id == AUDIT_GUID and event.event_id == 4:
             if int(fields.get("ReturnCode", 0) or 0) == 0:
+                self.contexts.append((at, pid))
                 self._make(1001, at, pid, {"ProcessId": str(pid), "Image": self._image_of(pid, at),
                                            "ThreadId": str(event.thread_id)})
         elif event.provider_id == WMI_GUID and event.event_id == 5861:
@@ -293,41 +335,65 @@ class SysmonConverter:
             "source": "etw",
         }))
 
+    @staticmethod
+    def _needed(row: dict[str, Any]) -> bool:
+        """Is this row one an event is made from? Most are files opened."""
+        op = row["Operation"]
+        if op == "CreateFile":
+            return row["Result"] == "SUCCESS" and _CREATED.search(row["Detail"]) is not None
+        return not op.startswith("Reg") or row["Result"] == "SUCCESS"
+
     def _from_rows(self) -> None:
-        rows = self.activity.finish()
-        creates: dict[int, dict[str, Any]] = {}
+        rows = [row for row in self.activity.finished() if self._needed(row)]
+        self.activity.close()
+        # One record per process started, not per PID: a PID comes back within
+        # seconds, and the later process must not take the earlier one's place
+        # (`779401e8c1b4`, whose payload's PID went to ProcDump 22 s later).
+        creates: list[dict[str, Any]] = []
+        by_pid: dict[int, list[dict[str, Any]]] = {}
+
+        def started(pid: int, at: int, image: str = "", creator: int = 0, command_line: str = "") -> dict[str, Any]:
+            record = {"pid": pid, "at": at, "image": image, "creator": creator, "command_line": command_line}
+            creates.append(record)
+            by_pid.setdefault(pid, []).append(record)
+            return record
+
         for row in rows:
             op, at, pid = row["Operation"], row["_filetime"], int(row["PID"] or 0)
             if op == "Process Create":
                 child = _CHILD.search(row["Detail"])
                 if child:
                     line = row["Detail"].split("Command line: ", 1)
-                    creates[int(child.group(1))] = {"at": at, "image": row["Path"], "creator": pid,
-                                                    "command_line": line[1] if len(line) > 1 else ""}
+                    started(int(child.group(1)), at, row["Path"], pid, line[1] if len(line) > 1 else "")
                     self.images.add(int(child.group(1)), at, row["Path"])
             elif op == "Process Start":
                 parent = _PARENT.search(row["Detail"])
-                record = creates.setdefault(pid, {"at": at, "image": "", "creator": 0, "command_line": ""})
-                record["parent"] = int(parent.group(1)) if parent else record.get("creator", 0)
-        for child, record in creates.items():
-            parent = record.get("parent") or record.get("creator") or 0
-            self._make(1, record["at"], record.get("creator") or parent, {
+                record = by_pid[pid][-1] if pid in by_pid else None
+                if record is None or record["at"] != at:
+                    record = started(pid, at)
+                record["parent"] = int(parent.group(1)) if parent else record["creator"]
+        for record in creates:
+            child, parent = record["pid"], record.get("parent") or record["creator"] or 0
+            above = [other for other in by_pid.get(parent, ()) if other["at"] <= record["at"]]
+            self._make(1, record["at"], record["creator"] or parent, {
                 "ProcessGuid": "", "ProcessId": str(child), "Image": record["image"],
                 "CommandLine": record["command_line"], "CurrentDirectory": "", "User": "", "Hashes": "",
                 "ParentProcessGuid": "", "ParentProcessId": str(parent),
                 "ParentImage": self._image_of(parent, record["at"]),
-                "ParentCommandLine": creates.get(parent, {}).get("command_line", ""),
+                "ParentCommandLine": above[-1]["command_line"] if above else "",
             })
+        self._hollowed(creates, [(int(row["PID"] or 0), row["_filetime"]) for row in rows
+                                 if row["Operation"] == "Process Exit"])
         udp_seen: set[tuple] = set()
         for row in rows:
             op, at, pid = row["Operation"], row["_filetime"], int(row["PID"] or 0)
             image = self._image_of(pid, at) or row["Process Name"]
             if op == "Process Exit":
                 self._make(5, at, pid, {"ProcessId": str(pid), "Image": image, "User": ""})
-            elif op == "CreateFile" and row["Result"] == "SUCCESS" and _CREATED.search(row["Detail"]):
+            elif op == "CreateFile":
                 self._make(11, at, pid, {"ProcessId": str(pid), "Image": image, "TargetFilename": row["Path"],
                                          "CreationUtcTime": utc_time(at), "User": ""})
-            elif op.startswith("Reg") and row["Result"] == "SUCCESS":
+            elif op.startswith("Reg"):
                 kind = {"RegCreateKey": (12, "CreateKey"), "RegDeleteKey": (12, "DeleteKey"),
                         "RegDeleteValue": (12, "DeleteValue"), "RegSetValue": (13, "SetValue")}[op]
                 data = {"EventType": kind[1], "ProcessId": str(pid), "Image": image, "TargetObject": row["Path"],
@@ -353,6 +419,26 @@ class SysmonConverter:
                     "DestinationIsIpv6": "true" if ":" in destination_ip else "false",
                     "DestinationIp": destination_ip, "DestinationHostname": "", "DestinationPort": destination_port,
                 })
+
+    def _hollowed(self, creates: list[dict[str, Any]], exits: list[tuple[int, int]]) -> None:
+        """A SetThreadContext by a process whose newest child has not begun to
+        run, as that child's tampering: once a child, and not where the
+        child's image was already seen replaced."""
+        children: dict[int, list[dict[str, Any]]] = {}
+        for record in creates:
+            children.setdefault(record["creator"], []).append(record)
+        for at, pid in self.contexts:
+            for child in reversed(children.get(pid, ())):
+                if not -CONTEXT_SLACK <= at - child["at"] <= CONTEXT_WINDOW:
+                    continue
+                over = [when for when in self.ran.get(child["pid"], ()) if when >= child["at"]]
+                over += [when for gone, when in exits if gone == child["pid"] and when >= child["at"]]
+                if over and min(over) + CONTEXT_SLACK < at:
+                    continue
+                if not any(done == child["pid"] and when >= child["at"] for done, when in self.tampered):
+                    self.counts["contexts_set_in_a_new_child"] += 1
+                    self._tampering(max(at, child["at"]), child["pid"], child["image"], CONTEXT_TYPE, pid)
+                break
 
     def finish(self) -> list[dict[str, Any]]:
         self._from_rows()

@@ -258,6 +258,35 @@ class AttributionTests(unittest.TestCase):
         self.assertNotIn("external_contact", names)
         self.assertEqual(result["severity"], "Low")
 
+    def test_a_name_shared_with_windows_is_told_apart_by_pid(self) -> None:
+        # 0312919f4b57 starts its own svchost.exe (6156). By name it was also
+        # charged for Windows' svchost's SSDP: one unusual port, strong.
+        def score(requests, **findings):
+            return _score(
+                findings_summary={"lineage_resolved": True, "descendant_pids": [4616, 6156], "spawned_processes": [
+                    {"child_process_name": "svchost.exe", "descends_from_sample": True}], **findings},
+                sysmon_summary={"dns_queries": []},
+                fakenet_summary={"dns_requests": [], "process_requests": requests})
+
+        def request(pid, destination):
+            return {"process": "svchost.exe", "pid": pid, "protocol": "UDP", "destination": destination}
+
+        ssdp, own = request("1812", "239.255.255.250:1900"), request("6156", "192.0.2.123:443")
+        result = score([ssdp, own])
+        self.assertNotIn("external_contact", {c["name"] for c in result["evidence_categories"]})
+        attribution = result["network_attribution"]
+        self.assertEqual(attribution["sample_destinations"], ["192.0.2.123:443"])
+        self.assertEqual(attribution["other_process_requests"], 1)
+
+        # The sample's own process on an unusual port still counts.
+        result = score([request("6156", "192.0.2.9:4444")])
+        self.assertIn("external_contact", {c["name"] for c in result["evidence_categories"]})
+        # And where a PID is not known on either side, the name decides, as before.
+        for requests, findings in (([{**ssdp, "pid": ""}], {}), ([ssdp], {"descendant_pids": None}),
+                                   ([ssdp], {"lineage_resolved": False})):
+            result = score(requests, **findings)
+            self.assertIn("external_contact", {c["name"] for c in result["evidence_categories"]}, findings)
+
     def test_the_hosts_own_lookups_are_counted_not_discarded(self) -> None:
         # Silence must be distinguishable from absence: a run where the host
         # was noisy and the sample quiet has to look different from a run

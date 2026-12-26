@@ -47,11 +47,15 @@ import ctypes
 import datetime
 import functools
 import gc
+import heapq
+import marshal
 import operator
 import re
 import socket
 import struct
 import sys
+import tempfile
+import zlib
 from collections import Counter
 from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator, Optional
@@ -442,6 +446,14 @@ class Names:
 # The converter
 # ---------------------------------------------------------------------------
 
+#: Rows held in memory before the settled ones go to disk. A usual run makes
+#: one to five million; on 25 Dec a trace of 52.9 million events ran the 12 GB
+#: guest out of memory (`9936dcddd134`), and the shadow was lost.
+SPILL_ROWS = 4_000_000
+#: Rows packed together on disk, and so read back together.
+SPILL_BLOCK = 4096
+
+
 class _Row:
     __slots__ = ("sequence", "timestamp", "pid", "operation", "path", "ref", "result", "detail", "open_result",
                  "fallback")
@@ -452,6 +464,16 @@ class _Row:
         self.open_result: Optional[int] = None
         self.fallback = ""
 
+    def packed(self) -> tuple:
+        return (self.sequence, self.timestamp, self.pid, self.operation, self.path, self.ref, self.result,
+                self.detail, self.open_result, self.fallback)
+
+    @classmethod
+    def unpacked(cls, values: tuple) -> "_Row":
+        row = cls(*values[:8])
+        row.open_result, row.fallback = values[8:]
+        return row
+
 
 class Converter:
     """Feed it a kernel trace's events in order, then take the rows.
@@ -461,7 +483,8 @@ class Converter:
     before they are decoded, except the events that name things.
     """
 
-    def __init__(self, paths: PathTranslator, operations: Optional[Iterable[str]] = None):
+    def __init__(self, paths: PathTranslator, operations: Optional[Iterable[str]] = None,
+                 spill_rows: int = SPILL_ROWS):
         self.paths = paths
         self.operations = set(operations) if operations is not None else None
         self.rows: list[_Row] = []
@@ -470,8 +493,15 @@ class Converter:
         self.processes = Names()
         self.file_objects: dict[int, str] = {}
         self.pending: dict[int, _Row] = {}
-        self.first_image: dict[int, tuple[int, str]] = {}
+        # Windows reuses a PID within seconds, so a process is known by its
+        # PID and the sequence it started at: the first image each start loaded,
+        # and each PID's latest start. By PID alone, a reused one kept the old
+        # program's name (1,467 of 1,838 on the held-out malware, 26 Dec).
+        self.first_image: dict[int, str] = {}
         self.started: dict[int, int] = {}
+        self.spill_rows = self._spill_at = spill_rows
+        self._spilled: Any = None
+        self._chunks: list[list[tuple[int, int]]] = []
         self.sequence = 0
         self.counts: Counter = Counter()
 
@@ -512,9 +542,52 @@ class Converter:
     def _row(self, event: etw_reader.EtwEvent, pid: int, operation: str, **kwargs) -> Optional[_Row]:
         if not self._making(operation):
             return None
+        if len(self.rows) >= self._spill_at:
+            self._spill()
         row = _Row(self.sequence, event.timestamp, pid, operation, **kwargs)
         self.rows.append(row)
         return row
+
+    # -- rows on disk --------------------------------------------------------
+
+    def _spill(self) -> None:
+        """Move the settled rows to a temporary file, deleted when closed.
+
+        A file operation still waiting for its completion stays, since the
+        completion writes its result into the row. Each chunk is in sequence
+        order, what stayed being older than what came after it, so the rows
+        come back in order by merging the chunks."""
+        waiting = {id(row) for row in self.pending.values()}
+        settled = [row for row in self.rows if id(row) not in waiting]
+        self.rows = [row for row in self.rows if id(row) in waiting]
+        self._spill_at = len(self.rows) + self.spill_rows
+        if self._spilled is None:
+            self._spilled = tempfile.TemporaryFile(prefix="ringforge-rows-")
+        self._spilled.seek(0, 2)
+        chunk = []
+        for index in range(0, len(settled), SPILL_BLOCK):
+            block = zlib.compress(marshal.dumps([row.packed() for row in settled[index:index + SPILL_BLOCK]]), 1)
+            chunk.append((self._spilled.tell(), len(block)))
+            self._spilled.write(block)
+        self._chunks.append(chunk)
+        self.counts["rows_spilled"] += len(settled)
+
+    def _chunk_rows(self, chunk: list[tuple[int, int]]) -> Iterator[_Row]:
+        for offset, size in chunk:
+            self._spilled.seek(offset)
+            yield from map(_Row.unpacked, marshal.loads(zlib.decompress(self._spilled.read(size))))
+
+    def _in_order(self) -> Iterable[_Row]:
+        if not self._chunks:
+            return self.rows
+        return heapq.merge(*map(self._chunk_rows, self._chunks), self.rows, key=operator.attrgetter("sequence"))
+
+    def close(self) -> None:
+        """Let go of the rows, on disk and in memory."""
+        self.rows, self._chunks = [], []
+        if self._spilled is not None:
+            self._spilled.close()
+            self._spilled = None
 
     def feed(self, event: etw_reader.EtwEvent) -> None:
         self.sequence += 1
@@ -542,7 +615,7 @@ class Converter:
             parent = int(fields.get("ParentId", 0) or 0)
             creator = event.process_id if event.process_id not in (NO_PID, pid) else parent
             command_line = str(fields.get("CommandLine", "") or "")
-            row = self._row(event, creator, "Process Create", ref=("image", pid),
+            row = self._row(event, creator, "Process Create", ref=("image", self.sequence),
                             result="SUCCESS", detail=f"PID: {pid}, Command line: {command_line}")
             if row is not None:
                 row.fallback = name
@@ -566,8 +639,9 @@ class Converter:
         fields = event.fields
         pid = int(fields.get("ProcessId", 0) or 0)
         path = self.paths.file(str(fields.get("FileName", "") or ""))
-        if pid in self.started and pid not in self.first_image:
-            self.first_image[pid] = (self.sequence, path)
+        start = self.started.get(pid)
+        if start is not None and start not in self.first_image:
+            self.first_image[start] = path
         base, size = int(fields.get("ImageBase", 0) or 0), int(fields.get("ImageSize", 0) or 0)
         self._row(event, pid, "Load Image", path=path, result="SUCCESS",
                   detail=f"Image Base: 0x{base:x}, Image Size: 0x{size:x}")
@@ -713,7 +787,7 @@ class Converter:
             if found is None:
                 self.counts["process_create_without_image"] += 1
                 return row.fallback
-            return found[1]
+            return found
         return ""
 
     def finish(self) -> list[dict[str, str]]:
@@ -723,7 +797,7 @@ class Converter:
     def finished(self) -> Iterator[dict[str, str]]:
         """`finish`, a row at a time: a run's trace can make five million, and
         as dictionaries they need far more memory than as `_Row`s."""
-        for row in self.rows:
+        for row in self._in_order():
             path = self._resolve(row) if row.ref is not None else row.path
             detail = row.detail
             if row.open_result is not None and row.result == "SUCCESS":
@@ -857,6 +931,7 @@ def _converted(etl_path: str | Path, rules: Optional[list], paths: Optional[Path
     try:
         taken = take(kept())
     finally:
+        converter.close()
         if collecting:
             gc.enable()
     stats = {

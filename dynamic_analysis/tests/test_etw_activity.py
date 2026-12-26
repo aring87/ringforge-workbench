@@ -240,6 +240,23 @@ class WorkloadTests(unittest.TestCase):
         self.assertEqual((create["PID"], create["Process Name"], create["Path"]), ("100", "spoofer.exe", "child.exe"))
         self.assertEqual(find(rows, "Process Start")["Detail"], "Parent PID: 700, Command line: child.exe")
 
+    def test_a_pid_used_again_names_the_new_process(self):
+        # 9868 on 8b3a7a5aaad5: a WerFault that ended, then Windows Terminal,
+        # which was written down as a second WerFault.
+        t = Trace()
+        t.add(ea.PROCESS_GUID, 3, pid=0xFFFFFFFF, ProcessId=100, ParentId=4, ImageFileName="analyst.exe")
+        for name in ("first.exe", "second.exe"):
+            t.add(ea.PROCESS_GUID, 1, pid=100, ProcessId=200, ParentId=100, ImageFileName=name, CommandLine=name)
+            t.add(ea.IMAGE_GUID, 10, pid=200, ProcessId=200, FileName=VOLUME + "\\" + name, ImageBase=1, ImageSize=1)
+            t.add(ea.IMAGE_GUID, 10, pid=200, ProcessId=200, FileName=VOLUME + r"\ntdll.dll", ImageBase=2, ImageSize=1)
+            t.add(ea.PROCESS_GUID, 2, pid=200, ProcessId=200, ExitStatus=0, ImageFileName=name)
+        # And a third that never loaded an image: its own name, not another's.
+        t.add(ea.PROCESS_GUID, 1, pid=100, ProcessId=200, ParentId=100, ImageFileName="third.exe", CommandLine="third")
+        rows, converter = t.rows()
+        self.assertEqual([row["Path"] for row in rows if row["Operation"] == "Process Create"],
+                         [r"C:\first.exe", r"C:\second.exe", "third.exe"])
+        self.assertEqual(converter.counts["process_create_without_image"], 1)
+
     def test_everything_was_named(self):
         self.assertEqual(self.converter.counts.get("registry_key_unnamed", 0), 0)
         self.assertEqual(self.converter.counts.get("file_unnamed", 0), 0)
@@ -361,6 +378,52 @@ class RowsOneAtATimeTests(unittest.TestCase):
         rows, _ = workload().rows()
         _, converter = workload().rows()
         self.assertEqual(list(converter.finished()), rows)
+
+    def spilled(self, trace, spill_rows):
+        converter = ea.Converter(paths(), None, spill_rows=spill_rows)
+        for event in trace.events:
+            if converter.want(event.provider_id, event.opcode, event.version):
+                converter.feed(event)
+        self.addCleanup(converter.close)
+        return converter
+
+    def test_rows_that_went_to_disk_come_back_the_same_and_in_order(self):
+        rows, plain = workload().rows()
+        for spill_rows in (1, 2, 3, 7):
+            converter = self.spilled(workload(), spill_rows)
+            self.assertGreater(converter.counts["rows_spilled"], 0)
+            self.assertLess(len(converter.rows), len(rows))
+            self.assertEqual(converter.finish(), rows, spill_rows)
+            counts = dict(converter.counts)
+            counts.pop("rows_spilled")
+            self.assertEqual(counts, dict(plain.counts))
+
+    def test_a_row_waiting_for_its_result_is_not_sent_without_it(self):
+        # The create's completion comes after fifty other rows, and one that
+        # never completes holds nothing up.
+        t = Trace()
+        for irp, name in ((0x1, "slow.exe"), (0x2, "never.exe")):
+            t.add(ea.FILEIO_GUID, 64, IrpPtr=irp, FileObject=irp, CreateOptions=(2 << 24), FileAttributes=0,
+                  ShareAccess=0, OpenPath=VOLUME + "\\" + name)
+        for index in range(50):
+            t.add(ea.REGISTRY_GUID, 11, KeyHandle=0, KeyName=rf"\REGISTRY\MACHINE\K{index}", Status=0)
+        t.add(ea.FILEIO_GUID, 76, IrpPtr=0x1, NtStatus=0, ExtraInfo=2)
+        converter = self.spilled(t, 5)
+        rows = converter.finish()
+        self.assertGreater(converter.counts["rows_spilled"], 40)
+        self.assertEqual([(row["Path"], row["Result"]) for row in rows[:2]],
+                         [(r"C:\slow.exe", "SUCCESS"), (r"C:\never.exe", "")])
+        self.assertEqual([row["Path"] for row in rows[2:]], [rf"HKLM\K{index}" for index in range(50)])
+
+    def test_a_usual_trace_stays_in_memory_and_close_lets_go(self):
+        _, converter = workload().rows()
+        self.assertIsNone(converter._spilled)
+        self.assertNotIn("rows_spilled", converter.counts)
+        converter = self.spilled(workload(), 2)
+        held = converter._spilled
+        converter.close()
+        self.assertTrue(held.closed)
+        self.assertEqual(converter.finish(), [])
 
     def test_translators_do_not_share_their_answers(self):
         path = VOLUME + r"\a.exe"

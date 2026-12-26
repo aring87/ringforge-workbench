@@ -569,9 +569,13 @@ what the old ones saw.
         * HANDOFF, *Pick up here — 21 Dec, the re-measurement scored*.
       * **Left for this item:** a sweep with the 4 Dec shadows set, to
         measure ETW, pktmon and the native dumper the same way. **Running
-        since 21 Dec** on the restart-fixed `6bc3c50` baseline, five legs,
-        done around 5 Jan 2027. HANDOFF, *Pick up here — 21 Dec evening, the
-        early-morning restarts*.
+        since 21 Dec** on the restart-fixed `6bc3c50` baseline, five legs.
+        HANDOFF, *Pick up here — 21 Dec evening, the early-morning restarts*.
+      * **The malware half read, 26 Dec:** pktmon, the native parser and the
+        native dumper moved no score. ETW for Procmon and for Sysmon moved 15
+        runs' scores and 3 bands, and are fixed. The benign half waits for a
+        guest with the fixes. HANDOFF, *Pick up here — 26 Dec, the
+        replacements over 201 malware runs*.
       * **The trace reading made about three times as fast, 23 Dec,** with the
         same output byte for byte: most of what the shadows add to a run
         would have stayed once ETW is the default. On the host; the guest

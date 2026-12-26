@@ -1850,8 +1850,16 @@ def _is_loopback(host: str) -> bool:
         return text.lower() == "localhost"
 
 
+def _sample_pids(findings_summary: dict[str, Any] | None) -> set[str] | None:
+    """The PIDs of the sample's tree, as text; None when lineage was not resolved."""
+    findings = findings_summary if isinstance(findings_summary, dict) else {}
+    pids = findings.get("descendant_pids") if findings.get("lineage_resolved") else None
+    return {str(pid) for pid in pids} if pids else None
+
+
 def _attributed_connections(
-    fakenet_summary: dict[str, Any] | None, sample_names: set[str]
+    fakenet_summary: dict[str, Any] | None, sample_names: set[str],
+    sample_pids: set[str] | None = None,
 ) -> dict[str, Any]:
     """Connection attempts FakeNet's diverter recorded for the sample.
 
@@ -1864,6 +1872,13 @@ def _attributed_connections(
     Everything not attributable to the sample is counted rather than dropped,
     so a run where the diverter saw traffic it could not place is
     distinguishable from one where the sample was quiet.
+
+    **By PID as well as by name, where both are known.** A sample that starts
+    its own `svchost.exe` shares that name with a dozen of Windows', and by
+    name alone it was charged for their SSDP and mDNS (`239.255.255.250:1900`,
+    `224.0.0.251:5353`), which is `external_contact`, strong. Over the 592
+    held-out runs scored on 26 Dec the PID took away only those two, from 6
+    malware runs and one benign installer.
     """
     fakenet = fakenet_summary if isinstance(fakenet_summary, dict) else {}
     destinations: list[str] = []
@@ -1874,7 +1889,8 @@ def _attributed_connections(
     for request in fakenet.get("process_requests", []) or []:
         process = str(request.get("process", "") or "").strip().lower()
         destination = str(request.get("destination", "") or "").strip()
-        if process not in sample_names:
+        pid = str(request.get("pid", "") or "").strip()
+        if process not in sample_names or (sample_pids and pid and pid not in sample_pids):
             unattributed += 1
             continue
         if destination and destination not in destinations:
@@ -2478,7 +2494,7 @@ def calculate_dynamic_score(
     ) - notable_domains
 
     sample_names, windows_response_names = _sample_process_names(findings_summary)
-    attributed = _attributed_connections(fakenet_summary, sample_names)
+    attributed = _attributed_connections(fakenet_summary, sample_names, _sample_pids(findings_summary))
 
     powershell = powershell_summary if isinstance(powershell_summary, dict) else {}
     suspicious_scriptblocks = int(

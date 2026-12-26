@@ -141,6 +141,67 @@ class InjectionTests(unittest.TestCase):
         t.k(ea.IMAGE_GUID, 2, pid=300, ProcessId=300, FileName=SYSTEM32 + r"\kernel32.dll")
         self.assertEqual(only(t.events()[0], 25), [])
 
+    def hollowed(self, *, parent_context=100, running=0.0, wait=0.01, image=SYSTEM32 + r"\vbc.exe", name="vbc.exe"):
+        """A child, `running` seconds before its creator sets a thread's
+        context if not 0, and `wait` seconds after the create."""
+        t = child(with_processes(), 300, image, name)
+        t.k(ea.IMAGE_GUID, 10, pid=300, ProcessId=300, FileName=SYSTEM32 + r"\ntdll.dll", ImageBase=1, ImageSize=1)
+        if running:
+            t.k(ea.IMAGE_GUID, 10, pid=300, ProcessId=300, FileName=SYSTEM32 + r"\kernel32.dll", ImageBase=2,
+                ImageSize=1)
+        t.clock += int((running or wait) * 10_000_000)
+        t.p(es.AUDIT_GUID, 4, pid=parent_context, tid=7, ReturnCode=0)
+        return t
+
+    def test_a_context_set_in_a_child_that_has_not_run_is_tampering(self):
+        t = self.hollowed()
+        t.p(es.AUDIT_GUID, 4, pid=100, tid=7, ReturnCode=0)            # a second call, the same child
+        events, converter = t.events()
+        tampered = only(events, 25)
+        self.assertEqual(len(tampered), 1)
+        data = tampered[0]["data"]
+        self.assertEqual((data["ProcessId"], data["Image"], data["Type"], data["TamperingProcessId"]),
+                         ("300", r"C:\Windows\System32\vbc.exe", es.CONTEXT_TYPE, "100"))
+        self.assertEqual(data["TamperingImage"], r"C:\Users\analyst\Desktop\sample.exe")
+        self.assertEqual(converter.counts["contexts_set_in_a_new_child"], 1)
+        summary = summarize_sysmon_events(events, descendant_pids={100, 300})
+        self.assertEqual([(h["title"], h["severity"]) for h in summary["highlights"]],
+                         [("Process tampering / hollowing", "high")])
+
+    def test_a_context_set_once_the_child_runs_is_not(self):
+        # .NET sets the contexts of its own threads: an installer that has just
+        # started a helper must not read as hollowing it.
+        self.assertEqual(only(self.hollowed(running=1.0).events()[0], 25), [])
+        # Within the two sessions' slack it cannot be told apart, and counts.
+        self.assertEqual(len(only(self.hollowed(running=0.02).events()[0], 25)), 1)
+
+    def test_a_context_set_by_another_process_or_too_late_or_after_the_end_is_not(self):
+        self.assertEqual(only(self.hollowed(parent_context=600).events()[0], 25), [])
+        self.assertEqual(only(self.hollowed(wait=31).events()[0], 25), [])
+        t = child(with_processes(), 300, SYSTEM32 + r"\vbc.exe", "vbc.exe")
+        t.k(ea.PROCESS_GUID, 2, pid=300, ProcessId=300, ExitStatus=0, ImageFileName="vbc.exe")
+        t.clock += 10_000_000
+        t.p(es.AUDIT_GUID, 4, pid=100, tid=7, ReturnCode=0)
+        self.assertEqual(only(t.events()[0], 25), [])
+
+    def test_an_image_seen_replaced_is_not_told_twice(self):
+        t = child(with_processes(), 300, SYSTEM32 + r"\cmd.exe", "cmd.exe")
+        t.k(ea.IMAGE_GUID, 2, pid=100, ProcessId=300, FileName=SYSTEM32 + r"\cmd.exe")
+        t.p(es.AUDIT_GUID, 4, pid=100, tid=7, ReturnCode=0)
+        self.assertEqual([event["data"]["Type"] for event in only(t.events()[0], 25)], ["Image is replaced"])
+
+    def test_threads_of_the_memory_compression_process_are_windows_own(self):
+        t = with_processes()
+        t.k(ea.PROCESS_GUID, 3, pid=NO_PID, ProcessId=2300, ParentId=4, ImageFileName="MemCompression")
+        t.k(es.THREAD_GUID, 1, pid=100, ProcessId=2300, TThreadId=5, Win32StartAddr=1)
+        events, converter = t.events()
+        self.assertEqual(only(events, 8), [])
+        self.assertEqual(converter.counts["compression_threads_left_out"], 1)
+        # The name alone is not enough: that would be somewhere to hide.
+        t = child(with_processes(), 300, SYSTEM32 + r"\MemCompression", "MemCompression")
+        t.k(es.THREAD_GUID, 1, pid=100, ProcessId=300, TThreadId=6, Win32StartAddr=1)
+        self.assertEqual(len(only(t.events()[0], 8)), 1)
+
     def test_set_thread_context_is_counted_and_never_highlighted(self):
         t = with_processes().p(es.AUDIT_GUID, 4, pid=100, tid=7, ReturnCode=0)
         t.p(es.AUDIT_GUID, 4, pid=100, tid=7, ReturnCode=5)
@@ -244,6 +305,29 @@ class ActivityTests(unittest.TestCase):
 
     def test_the_tree_reads_from_them(self):
         self.assertEqual(sample_descendant_pids(self.events, 100, "sample.exe"), {100, 200})
+
+    def test_a_pid_used_again_keeps_both_processes(self):
+        # 779401e8c1b4: the payload's PID went to ProcDump 22 s later, whose
+        # create took the payload's place, and the payload's lookup read as
+        # another process's.
+        t = child(with_processes(), 200, SYSTEM32 + r"\stage.exe", "stage.exe")
+        child(t, 300, SYSTEM32 + r"\payload.exe", "payload.exe", parent=200)
+        t.p(es.DNS_GUID, 3008, pid=300, QueryName="c2.example", QueryStatus=0, QueryResults="192.0.2.1;")
+        t.k(ea.PROCESS_GUID, 2, pid=300, ProcessId=300, ExitStatus=0, ImageFileName="payload.exe")
+        t.k(ea.PROCESS_GUID, 2, pid=200, ProcessId=200, ExitStatus=0, ImageFileName="stage.exe")
+        child(t, 200, SYSTEM32 + r"\tool.exe", "tool.exe", parent=600)
+        child(t, 300, SYSTEM32 + r"\procdump64.exe", "procdump64.exe", parent=600)
+        events, _ = t.events()
+        made = [(e["data"]["ProcessId"], e["data"]["Image"].rsplit("\\", 1)[-1], e["data"]["ParentProcessId"],
+                 e["data"]["ParentImage"].rsplit("\\", 1)[-1], e["data"]["ParentCommandLine"])
+                for e in only(events, 1)]
+        self.assertEqual(made, [("200", "stage.exe", "100", "sample.exe", ""),
+                                ("300", "payload.exe", "200", "stage.exe", "stage.exe /marker"),
+                                ("200", "tool.exe", "600", "lsass.exe", ""),
+                                ("300", "procdump64.exe", "600", "lsass.exe", "")])
+        pids = sample_descendant_pids(events, sample_pid=100, sample_name="sample.exe")
+        self.assertIn(300, pids)
+        self.assertEqual(summarize_sysmon_events(events, descendant_pids=pids)["dns_queries"], ["c2.example"])
 
     def test_a_file_made_is_a_file_create_and_an_open_is_not(self):
         creates = only(self.events, 11)
